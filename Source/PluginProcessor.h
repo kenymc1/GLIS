@@ -1,6 +1,7 @@
 #pragma once
 #include <juce_audio_processors/juce_audio_processors.h>
 #include "dsp/Engine.h"
+#include "dsp/Recorder.h"
 #include "ParamDefs.h"
 
 class GlisAudioProcessor final : public juce::AudioProcessor,
@@ -104,6 +105,11 @@ public:
 
     glis::EngineParams readParams() const;
 
+    // ---- drag-out: the last pattern you heard, as a WAV file for your DAW
+    /** Writes the last whole pattern (or the last stretch of sound) to a WAV in bounceFolder(). Message thread. */
+    juce::Result bounceForDrag (juce::File& made);
+    const glis::Recorder& getRecorder() const { return recorder; }
+
 private:
     static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
 
@@ -122,6 +128,7 @@ private:
     void timerCallback() override;
 
     glis::Engine engine;
+    glis::Recorder recorder;
     std::unordered_map<std::string, std::atomic<float>*> paramMap;
     std::atomic<float>* p (const std::string& id) const { return paramMap.at (id); }
     juce::Array<juce::RangedAudioParameter*> params;

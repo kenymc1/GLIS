@@ -1,4 +1,5 @@
 #include "PluginProcessor.h"
+#include "dsp/Bounce.h"
 #include "PluginEditor.h"
 #include "Presets.h"
 
@@ -112,6 +113,7 @@ bool GlisAudioProcessor::isBusesLayoutSupported (const BusesLayout& layouts) con
 void GlisAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 {
     engine.prepare (sampleRate, std::max (32, samplesPerBlock));
+    recorder.prepare (sampleRate, Engine::kLatency);
     setLatencySamples (Engine::kLatency);
 }
 
@@ -197,6 +199,21 @@ void GlisAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
             if (auto sig = pos->getTimeSignature()) { t.numerator = std::max (1, sig->numerator); t.denominator = std::max (1, sig->denominator); }
         }
     engine.process (main, readParams(), t, moves);
+    if (main.getNumChannels() > 0)
+        recorder.write (main.getReadPointer (0), main.getNumChannels() > 1 ? main.getReadPointer (1) : nullptr, n,
+                        engine.patternStartAt, engine.clockJumped, engine.bpm.load(), engine.barsNow,
+                        engine.sigNum.load(), engine.sigDen.load(), engine.hostSync.load());
+}
+
+juce::Result GlisAudioProcessor::bounceForDrag (juce::File& made)
+{
+    const auto take = recorder.grab();
+    if (take.empty()) return juce::Result::fail ("Nothing to drag yet: play your track through GLIS, then drag.");
+    const auto file = glis::bounceFolder().getChildFile (glis::bounceFileName (getPresetName(), take, juce::Time::getCurrentTime()))
+                          .getNonexistentSibling (false);
+    auto r = glis::writeBounce (take, file);
+    if (r.wasOk()) made = file;
+    return r;
 }
 
 //==============================================================================

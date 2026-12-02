@@ -34,7 +34,7 @@ void Engine::reset()
     wAbs = 0; lag = laneLag = 0.0; dryPos = 0; wasMoving = false; waitIndex.fill (0);
     for (auto& g : grains) g = {};
     spawnCounter = 0.0f;
-    internalPpq = 0.0; lastSynced = false; firstBlock = true; lastStep = -1;
+    internalPpq = 0.0; lastSynced = false; firstBlock = true; lastStep = -1; lastPatternQ = -1.0; lastPatternIdx = 0;
     laneSm = moveSm = 1.0f; tapeGain = gateGain = 1.0f; moveAmt = 0.0f;
     stepChop = 0; subIndex = -1; glitchPitch = 1.0f;
     keyHeld.fill (false); latched.fill (false); active.fill (false); waiting.fill (false); lastRequest.fill (false);
@@ -130,6 +130,7 @@ void Engine::process (juce::AudioBuffer<float>& buffer, const EngineParams& p, c
     const double qps = tempo / 60.0 / sr;
     const double ppq0 = synced ? t.ppq : internalPpq;
     const bool jumped = synced != lastSynced || std::abs (ppq0 - internalPpq) > 0.25;
+    const double predictedPpq = internalPpq;   // where the song would be had it not jumped
     lastSynced = synced;
     internalPpq = ppq0 + n * qps;
     bpm = (float) tempo; sigNum = std::max (1, t.numerator); sigDen = std::max (1, t.denominator); hostSync = synced;
@@ -139,10 +140,24 @@ void Engine::process (juce::AudioBuffer<float>& buffer, const EngineParams& p, c
         lag = laneLag = 0.0;
         lastStep = -1;
     }
-    firstBlock = false;
 
     const double barQ = 4.0 * std::max (1, t.numerator) / std::max (1, t.denominator);
     const double patternQ = patternBars (p.pattern) * barQ;
+
+    // where patterns begin, for the drag-out recorder. After a jump, a block that starts right on a pattern line counts as a start.
+    patternStartAt = -1;
+    barsNow = patternBars (p.pattern);
+    const bool moved = jumped || std::abs (patternQ - lastPatternQ) > 1.0e-9;
+    clockJumped = moved;
+    if (moved && ! firstBlock && std::abs (patternQ - lastPatternQ) <= 1.0e-9)
+    {
+        // a loop in your song that jumps back by whole patterns, or stopping (our own clock carries on), keeps the recording going
+        const double d = (predictedPpq - ppq0) / patternQ;
+        if (std::abs (d - std::round (d)) * patternQ < 2.0 * qps) clockJumped = false;
+    }
+    if (moved) lastPatternIdx = (juce::int64) std::floor ((ppq0 - 0.5 * qps) / patternQ);
+    lastPatternQ = patternQ;
+    firstBlock = false;
     const double stepQ = patternQ / kNumSteps;
     const double samplesPerQ = 1.0 / qps;
     const double stepLen = stepQ * samplesPerQ;
@@ -225,6 +240,11 @@ void Engine::process (juce::AudioBuffer<float>& buffer, const EngineParams& p, c
 
         // ---- the pattern: lane speed and chop steps
         const double phase = wrap01 (ppq / patternQ);
+        if (const auto pIdx = (juce::int64) std::floor (ppq / patternQ + 1.0e-9); pIdx != lastPatternIdx)
+        {
+            if (pIdx == lastPatternIdx + 1) patternStartAt = i;
+            lastPatternIdx = pIdx;
+        }
         const int step = std::clamp ((int) (phase * kNumSteps), 0, kNumSteps - 1);
         bool laneJump = false;
         if (step != lastStep)

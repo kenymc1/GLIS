@@ -6,9 +6,9 @@ This copy of GLIS isn't signed by Apple or Microsoft yet, so your computer will 
 
 ## Mac (macOS 11 or later, Apple Silicon or Intel)
 
-1. Double-click **GLIS-0.1.0-mac.pkg**. If you got a .zip, double-click it first to get the .pkg.
+1. Double-click **GLIS-0.2.0-mac.pkg**. If you got a .zip, double-click it first to get the .pkg.
 2. macOS says it can't check the file for malware. That's because it isn't signed yet. Click **Done** (or **OK**).
-3. Open **System Settings > Privacy & Security**. Scroll down to the message about GLIS-0.1.0-mac.pkg and click **Open Anyway**. Enter your Mac password, then click **Open Anyway** again.
+3. Open **System Settings > Privacy & Security**. Scroll down to the message about GLIS-0.2.0-mac.pkg and click **Open Anyway**. Enter your Mac password, then click **Open Anyway** again.
    - On macOS 14 (Sonoma) or older, you can instead right-click the .pkg, choose **Open**, then click **Open**.
 4. Follow the installer. It installs:
    - **VST3:** for Ableton Live and most music apps
@@ -19,7 +19,7 @@ The first time you open the GLIS app, macOS asks to use the microphone. Say **OK
 
 ## Windows (10 or 11, 64-bit)
 
-1. Double-click **GLIS-0.1.0-windows.exe**. If you got a .zip, right-click it, choose **Extract All**, then open the .exe inside.
+1. Double-click **GLIS-0.2.0-windows.exe**. If you got a .zip, right-click it, choose **Extract All**, then open the .exe inside.
    - Your web browser may warn about the download first. Choose **Keep** (in Edge, click **...** then **Keep**, then **Show more > Keep anyway**).
 2. Windows shows **"Windows protected your PC"**. Click **More info**, then **Run anyway**.
 3. Click **Yes** when Windows asks for permission, then follow the installer. The plugin goes to `C:\Program Files\Common Files\VST3`, the folder every music app checks.
@@ -39,6 +39,12 @@ In Logic or GarageBand, GLIS is under **Audio FX > Audio Units > McEastlandAudio
 3. Click the grey boxes under the lane to drop chops: **RPT** repeats, **GATE** cuts, **SKIP** jumps ahead, **GLCH** stutters.
 4. Hold a pad in MOVES, like **SPINBACK**. It starts on the next 1/16 so it lands in time, and lets go when you let go.
 5. Want your keyboard to play the moves? Make a MIDI track, set its **MIDI To** to the track GLIS is on (pick GLIS in the second box), arm it, and play **C2 to F2**.
+
+## Drag the sound out
+
+The wave tile in MASTER says **DRAG OUT**. Play your track through GLIS for at least one whole pattern, then drag that tile onto an audio track in Live (or into the Arrangement). It drops the last pattern you heard as a WAV, starting on its first beat, at your song's tempo. Stopped the song already? It still gives you the last pattern that had sound in it.
+
+The files are kept in **Music > McEastlandAudio > GLIS Bounces**, so your Live Set still finds them later. Right-click the tile to open that folder.
 
 ## Play it from a controller
 

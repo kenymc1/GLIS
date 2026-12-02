@@ -35,6 +35,11 @@ public:
     std::atomic<int> sigNum { 4 }, sigDen { 4 };
     std::atomic<bool> hostSync { false };
 
+    // ---- for the drag-out recorder, valid right after process() on the audio thread
+    int patternStartAt = -1;                  // sample in the last block where a new pattern began, or -1
+    bool clockJumped = false;                 // the song position jumped (or the pattern length changed) at the block's start
+    int barsNow = 1;                          // the pattern length in bars
+
     static constexpr int fifoSize = 4096;
     float fifo[fifoSize] {};                  // the output, for the wet/dry view
     float fifoDry[fifoSize] {};
@@ -82,6 +87,8 @@ private:
     bool lastSynced = false, firstBlock = true, justStarted = true;
     int lastStep = -1;
     double lastPhase = 0.0;
+    juce::int64 lastPatternIdx = 0;
+    double lastPatternQ = -1.0;
 
     // speed
     float laneSm = 1.0f, moveSm = 1.0f;

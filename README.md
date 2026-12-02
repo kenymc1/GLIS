@@ -14,6 +14,7 @@ GLIS records your track as it plays and reads it back at whatever speed you draw
 - **MOVES:** six hold pads, SPINBACK, BRAKE, HALF, REPEAT, REVERSE and GLITCH, on the screen or on keys C2 to F2. QUANTISE starts them on the next 1/16, 1/8 or 1/4, and LATCH makes a tap hold.
 - **COLOUR:** TAPE wow and warmth, CRUSH, a FILTER that closes as the speed drops, and synced ECHO, all on the warped sound only.
 - **MASTER:** LOW KEEP keeps your kick and bass dry under the bends, DUCK drops the dry track during a move, TONE tilts the warped sound, and MIX blends it in.
+- **DRAG OUT:** drag the wave tile in MASTER into your DAW to drop the last pattern GLIS played as a WAV, cut to the pattern and starting on the beat.
 - The McEastlandAudio family toolbar: 20 factory presets, your own presets, RANDOMISE with locks, snapshots A to D, undo and redo, MIDI learn on every control, lane point and chop step, and a CONTROLLER bank so a keyboard's first eight knobs just work.
 
 ![GLIS with SPINBACK held](docs/screenshots/GLIS-spinback.png)

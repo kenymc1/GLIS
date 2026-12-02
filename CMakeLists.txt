@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.22)
 
-project(GLIS VERSION 0.1.0 LANGUAGES C CXX)
+project(GLIS VERSION 0.2.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -25,7 +25,7 @@ else()
     FetchContent_MakeAvailable(JUCE)
 endif()
 
-set(GLIS_DSP_SOURCES Source/dsp/Engine.cpp)
+set(GLIS_DSP_SOURCES Source/dsp/Engine.cpp Source/dsp/Bounce.cpp)
 
 if(GLIS_BUILD_PLUGIN)
     set(GLIS_FORMATS VST3 Standalone)
@@ -99,7 +99,7 @@ if(GLIS_BUILD_TESTS)
     target_sources(GlisDspTests PRIVATE Tests/DspTests.cpp ${GLIS_DSP_SOURCES})
     target_include_directories(GlisDspTests PRIVATE Source)
     target_compile_definitions(GlisDspTests PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_STANDALONE_APPLICATION=1)
-    target_link_libraries(GlisDspTests PRIVATE juce::juce_audio_basics juce::juce_dsp
+    target_link_libraries(GlisDspTests PRIVATE juce::juce_audio_basics juce::juce_audio_formats juce::juce_dsp
         juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)
     add_test(NAME GlisDspTests COMMAND GlisDspTests)
 

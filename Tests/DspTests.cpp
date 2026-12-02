@@ -1,5 +1,7 @@
 // GLIS - sound engine tests. Run: ./GlisDspTests  (exit code 0 = all passed)
 #include "dsp/Engine.h"
+#include "dsp/Recorder.h"
+#include "dsp/Bounce.h"
 #include <cstdio>
 #include <functional>
 #include <random>
@@ -62,6 +64,35 @@ static float pitchOf (const juce::AudioBuffer<float>& b, int from, int to)
 }
 
 static auto sine (float hz, float amp = 0.5f) { return [hz, amp] (int i) { return amp * (float) std::sin (2.0 * 3.141592653589793 * hz * i / kSr); }; }
+
+/** Plays `seconds` through an engine and the drag-out recorder. where(sampleIndex, t) sets the song position per block. */
+static void runRecorded (Engine& e, Recorder& rec, double seconds, std::function<float (int)> signal,
+                         std::function<void (int, Transport&)> where, EngineParams p = cleanParams())
+{
+    e.prepare (kSr, kBlock);
+    rec.prepare (kSr, Engine::kLatency);
+    Transport t; t.hasHost = true; t.playing = true; t.bpm = 120.0; t.ppq = 0.0;
+    const int n = (int) (kSr * seconds);
+    juce::AudioBuffer<float> blockBuf (2, kBlock);
+    for (int start = 0; start < n; start += kBlock)
+    {
+        const int len = std::min (kBlock, n - start);
+        juce::AudioBuffer<float> view (blockBuf.getArrayOfWritePointers(), 2, len);
+        for (int i = 0; i < len; ++i) { const float x = signal (start + i); view.setSample (0, i, x); view.setSample (1, i, x); }
+        where (start, t);
+        e.process (view, p, t, {});
+        rec.write (view.getReadPointer (0), view.getReadPointer (1), len, e.patternStartAt, e.clockJumped,
+                   e.bpm.load(), e.barsNow, e.sigNum.load(), e.sigDen.load(), e.hostSync.load());
+    }
+}
+
+static float takeRms (const Recorder::Take& t, int from, int to)
+{
+    double s = 0.0;
+    to = std::min (to, t.length());
+    for (int i = from; i < to; ++i) s += (double) t.left[(size_t) i] * t.left[(size_t) i];
+    return (float) std::sqrt (s / std::max (1, to - from));
+}
 
 int main()
 {
@@ -261,6 +292,96 @@ int main()
             }
         CHECK (finite, "20 seconds of random settings, pads and keys: no broken samples");
         CHECK (peak < 4.0f, "and no runaway level (peak %.2f)", peak);
+    }
+
+
+    std::printf ("\nDrag-out hands your DAW the last whole pattern\n");
+    {
+        const int pattern = 2 * bar;   // the default pattern is 2 bars
+        // a short 1 kHz hit on every beat, as long as the song plays (the very first one is lost while GLIS starts up)
+        auto hits = [beat] (int i) { const int k = i % beat; return k < (int) (0.01 * kSr) ? 0.6f * (float) std::sin (2.0 * 3.141592653589793 * 1000.0 * k / kSr) : 0.0f; };
+        auto follow = [] (int start, Transport& t) { t.ppq = (double) start / kSr * 2.0; };
+
+        Engine e; Recorder rec;
+        runRecorded (e, rec, 9.0, hits, follow);
+        auto take = rec.grab();
+        CHECK (take.wholePattern, "after two patterns and a bit, the drag is a whole pattern");
+        CHECK (take.length() == pattern, "exactly 2 bars long at 120 BPM (%d samples, want %d)", take.length(), pattern);
+        CHECK (take.bars == 2 && std::abs (take.bpm - 120.0) < 1.0e-6 && take.numerator == 4 && take.denominator == 4, "it knows its tempo, bars and time signature");
+        CHECK (takeRms (take, 0, 200) > 0.1f, "it starts right on the first beat (the hit is at the very start, rms %.3f)", takeRms (take, 0, 200));
+        CHECK (takeRms (take, (int) (0.05 * kSr), beat - 2000) < 0.01f, "and the quiet between beats is where it should be");
+        CHECK (takeRms (take, beat, beat + 200) > 0.1f && takeRms (take, 7 * beat, 7 * beat + 200) > 0.1f, "every beat lands on the grid, the last one too");
+
+        // stop the song: the drag still gives the last pattern that had sound, not the silence after
+        Engine e2; Recorder rec2;
+        runRecorded (e2, rec2, 16.0, [&] (int i) { return i < 2 * pattern ? hits (i) : 0.0f; },
+                     [&] (int start, Transport& t) { t.playing = start < 2 * pattern; t.ppq = (double) start / kSr * 2.0; });
+        auto after = rec2.grab();
+        CHECK (after.wholePattern && after.length() == pattern && takeRms (after, 0, 200) > 0.1f, "after you stop, it's still the last pattern you heard (whole %d, %d samples, start rms %.3f)",
+               (int) after.wholePattern, after.length(), takeRms (after, 0, 200));
+
+        // with ECHO on, the tail after you stop doesn't win over the pattern you played
+        Engine e7; Recorder rec7;
+        auto echoOn = cleanParams(); echoOn.echoOn = true; echoOn.echoAmt = 0.8f;
+        runRecorded (e7, rec7, 16.0, [&] (int i) { return i < 2 * pattern ? hits (i) : 0.0f; },
+                     [&] (int start, Transport& t) { t.playing = start < 2 * pattern; t.ppq = (double) start / kSr * 2.0; }, echoOn);
+        auto echoTake = rec7.grab();
+        CHECK (echoTake.wholePattern && echoTake.length() == pattern && takeRms (echoTake, beat, beat + 200) > 0.1f && takeRms (echoTake, 7 * beat, 7 * beat + 200) > 0.1f,
+               "with ECHO on, stopping still gives the pattern you played, not its tail");
+
+        // a looped 2-bar region in the DAW keeps counting as whole patterns
+        Engine e3; Recorder rec3;
+        runRecorded (e3, rec3, 13.0, hits, [&] (int start, Transport& t) { t.ppq = std::fmod ((double) start / kSr * 2.0, 8.0); });
+        auto looped = rec3.grab();
+        CHECK (looped.wholePattern && looped.length() == pattern, "a 2-bar loop in your song still gives a whole pattern (%d samples)", looped.length());
+
+        // half a pattern then stop: the pattern still finishes on the grid, so you get it whole with your sound at the start
+        Engine e4; Recorder rec4;
+        runRecorded (e4, rec4, 6.0, [&] (int i) { return i < pattern / 2 ? hits (i) : 0.0f; },
+                     [&] (int start, Transport& t) { t.playing = start < pattern / 2; t.ppq = (double) start / kSr * 2.0; });
+        auto part = rec4.grab();
+        CHECK (part.wholePattern && part.length() == pattern && takeRms (part, beat, beat + 200) > 0.1f && takeRms (part, pattern / 2 + 4800, pattern) < 0.001f,
+               "half a pattern then stop: a whole pattern on the grid, your sound first, then quiet (whole %d, %d, %.3f, %.5f)",
+               (int) part.wholePattern, part.length(), takeRms (part, beat, beat + 200), takeRms (part, pattern / 2 + 4800, pattern));
+
+        // started mid-pattern and stopped before it ended: the sound you played, not a whole pattern
+        Engine e6; Recorder rec6;
+        runRecorded (e6, rec6, 2.0, [&] (int i) { return i < 2 * beat ? hits (i) : 0.0f; },
+                     [&] (int start, Transport& t) { t.playing = start < 2 * beat; t.ppq = 2.0 + (double) start / kSr * 2.0; });
+        auto bit = rec6.grab();
+        CHECK (! bit.wholePattern && ! bit.empty() && bit.length() <= 2 * beat + (int) (0.06 * kSr) && takeRms (bit, beat, beat + 200) > 0.1f,
+               "a bit less than a pattern: just the sound you played (%d samples, whole %d, written %lld)", bit.length(), (int) bit.wholePattern, (long long) rec6.samplesWritten());
+
+        // nothing played: nothing to drag
+        Engine e5; Recorder rec5;
+        runRecorded (e5, rec5, 3.0, [] (int) { return 0.0f; }, follow);
+        CHECK (rec5.grab().empty(), "silence only: nothing to drag");
+
+        // the WAV file
+        auto dir = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("glis-bounce-test");
+        dir.deleteRecursively(); dir.createDirectory();
+        const auto name = bounceFileName ("Scratch Hands", take, juce::Time (2026, 11, 2, 14, 32, 5));
+        CHECK (name == "GLIS Scratch Hands 120bpm 2 bars 143205.wav", "file name says preset, tempo and bars (%s)", name.toRawUTF8());
+        auto file = dir.getChildFile (name);
+        auto res = writeBounce (take, file);
+        CHECK (res.wasOk(), "the WAV is written (%s)", res.getErrorMessage().toRawUTF8());
+        juce::WavAudioFormat wav;
+        std::unique_ptr<juce::AudioFormatReader> rd (wav.createReaderFor (file.createInputStream().release(), true));
+        CHECK (rd != nullptr && rd->numChannels == 2 && (int) rd->lengthInSamples == pattern && rd->sampleRate == kSr && rd->bitsPerSample == 24,
+               "it reads back as 24-bit stereo, 2 bars long at the session rate");
+        if (rd != nullptr)
+        {
+            CHECK (std::abs (rd->metadataValues.getValue (juce::WavAudioFormat::acidTempo, "0").getFloatValue() - 120.0f) < 0.01f
+                   && rd->metadataValues.getValue (juce::WavAudioFormat::acidBeats, "0").getIntValue() == 8, "its loop info says 120 BPM, 8 beats");
+            juce::AudioBuffer<float> back (2, pattern);
+            rd->read (&back, 0, pattern, 0, true, true);
+            float worst = 0.0f;
+            for (int i = 0; i < pattern; ++i) worst = std::max (worst, std::abs (back.getSample (0, i) - take.left[(size_t) i]));
+            CHECK (worst < 1.0e-5f, "and holds the same sound (largest difference %.7f)", worst);
+        }
+        rd.reset();
+        CHECK (writeBounce ({}, dir.getChildFile ("empty.wav")).failed(), "an empty take makes no file");
+        dir.deleteRecursively();
     }
 
     std::printf ("\n%d checks, %d failed\n", checks, failures);

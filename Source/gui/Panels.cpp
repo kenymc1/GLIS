@@ -1,4 +1,5 @@
 #include "Panels.h"
+#include "../dsp/Bounce.h"
 #include "../PluginProcessor.h"
 
 namespace glis::ui
@@ -270,16 +271,77 @@ void WetDryView::update()
     std::rotate (dry.begin(), dry.begin() + 1, dry.end());
     wet.back() = std::min (1.0f, pw);
     dry.back() = std::min (1.0f, pd);
+    if (flash > 0.0f) flash = std::max (0.0f, flash - 0.04f);
     repaint();
+}
+
+juce::String WetDryView::getTooltip()
+{
+    if (status.isNotEmpty() && juce::Time::getMillisecondCounter() < statusUntil) return status;
+    return "DRAG OUT: drag this into your DAW to drop the last pattern GLIS played as audio. Right-click to open the folder.";
+}
+
+void WetDryView::note (const juce::String& s, bool good)
+{
+    status = s;
+    statusUntil = juce::Time::getMillisecondCounter() + 6000;
+    flash = 1.0f;
+    flashGood = good;
+    repaint();
+}
+
+juce::Result WetDryView::startFile (juce::File& made)
+{
+    auto r = proc.bounceForDrag (made);
+    if (r.failed()) note (r.getErrorMessage(), false);
+    return r;
+}
+
+void WetDryView::mouseDown (const juce::MouseEvent& e)
+{
+    dragging = false;
+    popup = e.mods.isPopupMenu();
+    if (! popup) return;
+    juce::PopupMenu m;
+    m.addSectionHeader ("DRAG OUT");
+    m.addItem (1, "Show the GLIS Bounces folder");
+    juce::Component::SafePointer<WetDryView> safe (this);
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this), [safe] (int r)
+    {
+        if (safe != nullptr && r == 1) glis::bounceFolder().revealToUser();
+    });
+}
+
+void WetDryView::mouseDrag (const juce::MouseEvent& e)
+{
+    if (popup || dragging || e.getDistanceFromDragStart() < 4) return;
+    dragging = true;
+    juce::File made;
+    if (startFile (made).failed()) return;
+    note ("Drop it on an audio track: " + made.getFileName(), true);
+    juce::DragAndDropContainer::performExternalDragDropOfFiles ({ made.getFullPathName() }, false, this);
+}
+
+void WetDryView::mouseUp (const juce::MouseEvent& e)
+{
+    if (! popup && ! dragging && e.mouseWasClicked())
+        note ("Drag this tile out of GLIS and onto a track to drop the last pattern as audio.", true);
+    dragging = false;
 }
 
 void WetDryView::paint (juce::Graphics& g)
 {
     const auto r = getLocalBounds().toFloat();
+    const bool over = isMouseOver (true) || dragging;
     g.setColour (col::bg.withAlpha (0.6f));
     g.fillRoundedRectangle (r, 6.0f);
-    g.setColour (col::edge);
-    g.drawRoundedRectangle (r.reduced (0.5f), 6.0f, 1.0f);
+    if (flash > 0.0f)
+    {
+        g.setColour ((flashGood ? col::acc : col::blue).withAlpha (0.18f * flash));
+        g.fillRoundedRectangle (r, 6.0f);
+    }
+    g.setColour (over ? col::acc : col::edge);
+    g.drawRoundedRectangle (r.reduced (0.5f), 6.0f, over ? 1.4f : 1.0f);
     const auto area = r.reduced (6.0f, 6.0f).withTrimmedBottom (12.0f);
     const float mid = area.getCentreY();
     const float bw = area.getWidth() / (float) wet.size();
@@ -293,7 +355,23 @@ void WetDryView::paint (juce::Graphics& g)
         g.setColour (col::acc.withAlpha (0.9f));
         g.fillRect (x + bw * 0.25f, mid - w, std::max (1.0f, bw * 0.5f), w * 2.0f);
     }
-    text (g, r.getCentreX(), r.getBottom() - 13.0f, "WET  /  DRY", col::muted, 6.5f, W::bold, 0, 1.6f);
+    // DRAG OUT, with a small arrow out of the box
+    {
+        const auto f = LnF::inter (W::bold, 6.5f, 1.6f);
+        const juce::String cap ("DRAG  OUT");
+        const float tw = juce::GlyphArrangement::getStringWidth (f, cap);
+        const float x0 = r.getCentreX() - (tw + 10.0f) * 0.5f, y = r.getBottom() - 9.5f;
+        const auto c = over ? col::acc : col::label;
+        juce::Path arrow;
+        arrow.startNewSubPath (x0 + 3.0f, y + 3.0f);
+        arrow.lineTo (x0 + 3.0f, y - 3.0f);
+        arrow.startNewSubPath (x0 + 0.5f, y - 0.5f);
+        arrow.lineTo (x0 + 3.0f, y - 3.0f);
+        arrow.lineTo (x0 + 5.5f, y - 0.5f);
+        g.setColour (c);
+        g.strokePath (arrow, juce::PathStrokeType (1.2f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        text (g, x0 + 10.0f, r.getBottom() - 13.0f, cap, c, 6.5f, W::bold, -1, 1.6f);
+    }
 }
 
 // ============================================================================ MasterPanel

@@ -92,17 +92,33 @@ private:
     LockButton lock;
 };
 
-/** The warped sound against the dry track, as two small waveforms. */
-class WetDryView final : public juce::Component
+/** The warped sound against the dry track, as two small waveforms. Drag it into your DAW to drop the last
+    pattern GLIS played there as audio. */
+class WetDryView final : public juce::Component, public juce::TooltipClient
 {
 public:
-    explicit WetDryView (GlisAudioProcessor& p) : proc (p) { setInterceptsMouseClicks (false, false); }
+    explicit WetDryView (GlisAudioProcessor& p) : proc (p) { setMouseCursor (juce::MouseCursor::DraggingHandCursor); }
     void paint (juce::Graphics&) override;
     void update();
+    juce::String getTooltip() override;
+    void mouseEnter (const juce::MouseEvent&) override { repaint(); }
+    void mouseExit (const juce::MouseEvent&) override { repaint(); }
+    void mouseDown (const juce::MouseEvent&) override;
+    void mouseDrag (const juce::MouseEvent&) override;
+    void mouseUp (const juce::MouseEvent&) override;
+    /** For the tests: makes the file a drag would hand out. */
+    juce::Result makeFile (juce::File& made) { return startFile (made); }
 private:
+    juce::Result startFile (juce::File& made);
+    void note (const juce::String& s, bool good);
     GlisAudioProcessor& proc;
     std::array<float, 48> wet {}, dry {};
     int readPos = -1;
+    bool dragging = false, popup = false;
+    float flash = 0.0f;
+    bool flashGood = true;
+    juce::String status;
+    juce::uint32 statusUntil = 0;
 };
 
 /** MASTER: LOW KEEP, DUCK, TONE, the wet/dry view and MIX. */
