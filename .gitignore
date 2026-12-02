@@ -1,0 +1,9 @@
+build/
+build-*/
+.DS_Store
+*.user
+.vs/
+.idea/
+build-mac/
+build-win/
+__pycache__/

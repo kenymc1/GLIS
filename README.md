@@ -1,0 +1,38 @@
+# GLIS
+
+**Bend time. Chop it. Spin it back.** A time-bend effect by McEastlandAudio, for Mac and Windows (VST3, Audio Unit and a stand-alone app).
+
+![GLIS](docs/screenshots/GLIS-main.png)
+
+GLIS records your track as it plays and reads it back at whatever speed you draw, so it can slow down, stop, reverse, repeat and stutter while it stays locked to your song's tempo. Every pattern it snaps back to "now", so you never drift off the beat.
+
+## What's in it
+
+- **TIME LANE:** draw the speed across 1, 2 or 4 bars, from double speed down through half, a full stop and reverse. Paint it with DRAW, or drag straight and curved ramps with LINE and CURVE. STEP jumps from point to point, GLIDE slides.
+- **CHOP STEPS:** 32 steps under the lane. RPT repeats a step, GATE cuts it, SKIP races through it, GLCH turns it into a burst of tiny grains.
+- **GRAINS:** SIZE, SMOOTH, SCATTER, PITCH, REGRAB (feedback) and WIDTH shape how the audio is cut up and glued back. SPEED BENDS PITCH picks TAPE (slower is lower, like a record) or KEEP KEY (stays in key, and a stop freezes the sound).
+- **MOVES:** six hold pads, SPINBACK, BRAKE, HALF, REPEAT, REVERSE and GLITCH, on the screen or on keys C2 to F2. QUANTISE starts them on the next 1/16, 1/8 or 1/4, and LATCH makes a tap hold.
+- **COLOUR:** TAPE wow and warmth, CRUSH, a FILTER that closes as the speed drops, and synced ECHO, all on the warped sound only.
+- **MASTER:** LOW KEEP keeps your kick and bass dry under the bends, DUCK drops the dry track during a move, TONE tilts the warped sound, and MIX blends it in.
+- The McEastlandAudio family toolbar: 20 factory presets, your own presets, RANDOMISE with locks, snapshots A to D, undo and redo, MIDI learn on every control, lane point and chop step, and a CONTROLLER bank so a keyboard's first eight knobs just work.
+
+![GLIS with SPINBACK held](docs/screenshots/GLIS-spinback.png)
+
+## Install
+
+Download the Mac .pkg or the Windows .exe from the [latest release](../../releases), then follow [INSTALL.md](INSTALL.md).
+
+## Build it yourself
+
+Needs CMake 3.22+, a C++20 compiler and JUCE 8.
+
+```
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DJUCE_SOURCE_DIR=/path/to/JUCE
+cmake --build build --config Release
+```
+
+`GlisDspTests` checks the sound engine, `GlisHostTest` loads the built VST3 the way a DAW does and plays audio through it, and `GlisUiPreview` opens the window with a loop playing. The Mac and Windows installers are built by the GitHub Actions workflow (run it by hand, or push a `v*` tag).
+
+## Licence
+
+GLIS uses JUCE under its licence and the Inter typeface under the SIL Open Font Licence (see `Resources/fonts/OFL.txt`).
