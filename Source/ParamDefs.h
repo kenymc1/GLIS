@@ -72,6 +72,12 @@ constexpr float kLaneNormal = 0.75f;
 inline int patternBars (int i) { static const int b[] = { 1, 2, 4 }; return b[std::clamp (i, 0, 2)]; }
 /** QUANTISE grid in quarter notes (0 = off). */
 inline double quantiseQ (int i) { static const double q[] = { 0.0, 0.25, 0.5, 1.0 }; return q[std::clamp (i, 0, 3)]; }
+/** Which pad a MIDI note plays, or -1. The six pad keys work in every octave, counted from PAD KEY. */
+inline int padForNote (int note, int padKey) noexcept
+{
+    const int d = ((note - padKey) % 12 + 12) % 12;
+    return d < kNumMoves ? d : -1;
+}
 
 /** MIDI note names the way Ableton Live writes them (middle C, note 60, is C3). */
 inline std::string noteName (int n)
@@ -181,6 +187,19 @@ inline const std::vector<ParamDef>& paramDefs()
         for (int i = 0; i < kNumSteps; ++i)
             C (chopId (i), "Step " + std::to_string (i + 1), chopNames(), 0,
                "STEP " + std::to_string (i + 1) + ": RPT repeats the step before, GATE cuts it, SKIP races through it, GLCH stutters it. Click to change.");
+
+        // ---- added in 0.3 (at the end, so everything before keeps its place)
+        const size_t firstNew = d.size();
+        C ("grid", "Grid", { "Auto", "1/4", "1/8", "1/16" }, 0,
+           "GRID: the note length of each chop step, and what drawing on the lane snaps to. AUTO spreads 32 steps across the pattern.");
+        B ("catch_up", "Catch Up", false,
+           "CATCH UP: after a slow-down, a stop or a chop, your track drops back in time with the song on the next 1/16. Off lets it run late until the pattern starts again.");
+        C ("mode", "Mode", { "Off", "Pure", "Dusty", "Warble", "Haze", "Shred", "Jet", "Ghost" }, 0,
+           "MODE: one click sets up the grains and colour for a kind of sound, and the four macro knobs play it. OFF uses your own settings.");
+        for (int k = 1; k <= 4; ++k)
+            F ("macro_" + std::to_string (k), "Macro " + std::to_string (k), 0, 100, 50, "%",
+               "MACRO " + std::to_string (k) + ": what it does depends on the MODE. The middle is the mode's own sound.");
+        for (size_t k = firstNew; k < d.size(); ++k) d[k].version = 2;
         return d;
     }();
     return defs;

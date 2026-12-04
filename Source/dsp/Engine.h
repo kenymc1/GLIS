@@ -29,6 +29,7 @@ public:
     std::atomic<float> speedNow { 1.0f };     // the speed you hear right now
     std::atomic<float> lagMs { 0.0f };        // how far behind "now" the warped sound is
     std::atomic<int> stepNow { 0 };
+    std::atomic<int> stepCount { kNumSteps };  // steps in one pattern at the current GRID (over 32: the steps play again)
     std::atomic<int> movesActive { 0 };       // bit m set while move m plays
     std::atomic<int> movesWaiting { 0 };      // bit m set while a move waits for QUANTISE
     std::atomic<float> bpm { 120.0f };
@@ -74,7 +75,8 @@ private:
     juce::int64 wAbs = 0;                     // absolute index of the newest sample written
     std::atomic<bool> resyncFlag { false };
     bool resyncPending = false;
-    double lag = 0.0, laneLag = 0.0, maxLag = 0.0;   // samples behind "now": what you hear, and what the lane alone would play
+    double lag = 0.0, laneLag = 0.0, maxLag = 0.0;   // samples behind "now": what you hear, and what the lane and chops play
+    double bendLag = 0.0;                     // what the lane alone would play, without the chops (for CATCH UP)
     std::array<std::array<float, 8>, 2> dryRing {};
     juce::int64 dryPos = 0;
 
@@ -86,6 +88,7 @@ private:
     double internalPpq = 0.0;
     bool lastSynced = false, firstBlock = true, justStarted = true;
     int lastStep = -1;
+    juce::int64 lastStepIdx = -1, lanePatternIdx = 0, lastCatchIdx = -1;
     double lastPhase = 0.0;
     juce::int64 lastPatternIdx = 0;
     double lastPatternQ = -1.0;
@@ -104,6 +107,8 @@ private:
     // moves
     std::array<bool, kNumMoves> keyHeld {}, latched {}, active {}, waiting {}, lastRequest {};
     std::array<juce::int64, kNumMoves> waitIndex {};
+    std::array<bool, kNumMoves> lastRaw {}, tapPending {};   // a key let go before its QUANTISE line still plays
+    std::array<double, kNumMoves> tapUntil {};
     double brakeStartPpq = 0.0, repeatQ = 0.5;
     float brakeFrom = 1.0f;
     juce::int64 repeatIndex = -1, moveGlitchIndex = -1;
@@ -116,7 +121,9 @@ private:
     float filterHz = 18000.0f;
     float crushHold[2] {};
     int crushCounter = 0;
-    DelayLine echo, dryDelay;
+    DelayLine echo, dryDelay, jet;
+    double jetPhase = 0.0;
+    float jetFbL = 0.0f, jetFbR = 0.0f;
     Biquad lowLp1, lowLp2, lowHp1, lowHp2;
     float lowHzSet = -1.0f;
     OnePoleHP dcBlock;

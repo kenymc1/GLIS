@@ -197,6 +197,38 @@ int main (int argc, char** argv)
             juce::String firstEight;
             for (int i = 0; i < 8 && i < params.size(); ++i) firstEight << params[i]->getName (16) << (i < 7 ? ", " : "");
             CHECK (firstEight == "Speed, Size, Smooth, Scatter, Pitch, Tape, Filter, Mix", "the first eight parameters are the controller bank (%s)", firstEight.toRawUTF8());
+
+            // 0.3: a fresh GLIS starts on the 1/16 grid with CATCH UP on
+            auto* grid = find (*inst, "Grid");
+            auto* catchUp = find (*inst, "Catch Up");
+            CHECK (grid != nullptr && catchUp != nullptr && find (*inst, "Mode") != nullptr && find (*inst, "Macro 4") != nullptr,
+                   "GRID, CATCH UP, MODE and the four macros can be automated");
+            if (grid != nullptr && catchUp != nullptr)
+            {
+                CHECK (grid->getCurrentValueAsText() == "1/16" && catchUp->getValue() > 0.5f, "a fresh GLIS starts on the 1/16 grid with CATCH UP on (%s, %.0f)",
+                       grid->getCurrentValueAsText().toRawUTF8(), catchUp->getValue());
+
+                // a set saved with GLIS 0.2 has none of the new settings: it must play the way it did
+                juce::MemoryBlock s0; inst->getStateInformation (s0);
+                auto ws = unwrap (s0);
+                if (ws.plugin != nullptr)
+                {
+                    juce::Array<juce::XmlElement*> drop;
+                    for (auto* e : ws.plugin->getChildIterator())
+                        if (e->hasTagName ("PARAM"))
+                        {
+                            const auto id = e->getStringAttribute ("id");
+                            if (id == "grid" || id == "catch_up" || id == "mode" || id.startsWith ("macro_")) drop.add (e);
+                        }
+                    for (auto* e : drop) ws.plugin->removeChildElement (e, true);
+                    auto s1 = rewrap (ws);
+                    inst->setStateInformation (s1.getData(), (int) s1.getSize());
+                    pump (50);
+                    CHECK (drop.size() == 7 && grid->getCurrentValueAsText() == "Auto" && catchUp->getValue() < 0.5f && find (*inst, "Mode")->getValue() < 0.01f,
+                           "a set from GLIS 0.2 opens on AUTO, CATCH UP off and no mode, so it plays as before (%s, %.0f)",
+                           grid->getCurrentValueAsText().toRawUTF8(), catchUp->getValue());
+                }
+            }
         }
 
         inst->prepareToPlay (sr, 512);
@@ -267,18 +299,35 @@ int main (int argc, char** argv)
         {
             applyState (*inst, {});
 
-            // the pad keys: E2 plays REVERSE, a key outside the six does nothing
+            // the pad keys: E2 plays REVERSE, so does E in other octaves, a key outside the six does nothing
             {
                 const auto plain = capture (*inst, sr, 3.0);
                 const auto again = capture (*inst, sr, 3.0);
                 const auto rev = capture (*inst, sr, 3.0, [] (int k, juce::MidiBuffer& m)
                 { if (k == 100) m.addEvent (juce::MidiMessage::noteOn (1, 52, (juce::uint8) 100), 0); if (k == 220) m.addEvent (juce::MidiMessage::noteOff (1, 52), 0); });
+                const auto revUp = capture (*inst, sr, 3.0, [] (int k, juce::MidiBuffer& m)
+                { if (k == 100) m.addEvent (juce::MidiMessage::noteOn (1, 64, (juce::uint8) 100), 0); if (k == 220) m.addEvent (juce::MidiMessage::noteOff (1, 64), 0); });
+                const auto revDown = capture (*inst, sr, 3.0, [] (int k, juce::MidiBuffer& m)
+                { if (k == 100) m.addEvent (juce::MidiMessage::noteOn (1, 28, (juce::uint8) 100), 0); if (k == 220) m.addEvent (juce::MidiMessage::noteOff (1, 28), 0); });
                 const auto other = capture (*inst, sr, 3.0, [] (int k, juce::MidiBuffer& m)
-                { if (k == 100) m.addEvent (juce::MidiMessage::noteOn (1, 72, (juce::uint8) 100), 0); if (k == 220) m.addEvent (juce::MidiMessage::noteOff (1, 72), 0); });
+                { if (k == 100) m.addEvent (juce::MidiMessage::noteOn (1, 55, (juce::uint8) 100), 0); if (k == 220) m.addEvent (juce::MidiMessage::noteOff (1, 55), 0); });
+                const auto tap = capture (*inst, sr, 3.0, [] (int k, juce::MidiBuffer& m)
+                { if (k == 100) { m.addEvent (juce::MidiMessage::noteOn (1, 52, (juce::uint8) 100), 0); m.addEvent (juce::MidiMessage::noteOff (1, 52), 200); } });
                 const float same = rmsDiff (plain, again, 0), moved = rmsDiff (plain, rev, 100 * 512), none = rmsDiff (plain, other, 0);
                 CHECK (same < 1.0e-5f, "two plays from the same start come out the same (rms diff %g)", same);
                 CHECK (moved > 0.02f, "E2 plays REVERSE and changes the sound (rms diff %.3f)", moved);
-                CHECK (none < 1.0e-5f, "a key outside the six pad keys changes nothing (rms diff %g)", none);
+                CHECK (rmsDiff (rev, revUp, 0) < 1.0e-5f && rmsDiff (rev, revDown, 0) < 1.0e-5f,
+                       "E3 and E0 (Live's names) play REVERSE exactly like E2 (rms diff %g, %g)", rmsDiff (rev, revUp, 0), rmsDiff (rev, revDown, 0));
+                CHECK (none < 1.0e-5f, "G2, outside the six pad keys, changes nothing (rms diff %g)", none);
+                {
+                    // the tap waits for the next 1/16 line, then plays REVERSE for a 1/16
+                    std::vector<float> pw (plain.begin() + 100 * 512, plain.begin() + 125 * 512), tw (tap.begin() + 100 * 512, tap.begin() + 125 * 512);
+                    std::vector<float> pl (plain.begin() + 140 * 512, plain.end()), tl (tap.begin() + 140 * 512, tap.end());
+                    std::vector<float> rw (rev.begin() + 100 * 512, rev.begin() + 125 * 512);
+                    const float during = rmsDiff (pw, tw, 0), held = rmsDiff (pw, rw, 0), later = rmsDiff (pl, tl, 0);
+                    CHECK (during > 0.25f * held && later < 2.0e-3f,
+                           "a quick tap on E2, let go within the same block, plays a 1/16 of REVERSE and lets go (rms diff %.3f, held %.3f, after %.5f)", during, held, later);
+                }
                 inst->releaseResources();
             }
 
@@ -345,7 +394,7 @@ int main (int argc, char** argv)
             // editor opens, resizes and closes while audio runs
             inst->prepareToPlay (sr, 512);
             std::unique_ptr<juce::AudioProcessorEditor> ed (inst->createEditorIfNeeded());
-            CHECK (ed != nullptr && std::abs (ed->getWidth() - 1000) <= 2 && std::abs (ed->getHeight() - 780) <= 2, "editor opens at 1000 x 780 (%d x %d)",
+            CHECK (ed != nullptr && std::abs (ed->getWidth() - 1000) <= 2 && std::abs (ed->getHeight() - 890) <= 2, "editor opens at 1000 x 890 (%d x %d)",
                    ed ? ed->getWidth() : 0, ed ? ed->getHeight() : 0);
             if (ed)
             {
@@ -357,9 +406,9 @@ int main (int argc, char** argv)
                     if (k == 80) m.addEvent (juce::MidiMessage::noteOff (1, 48), 0);
                     if (k % 4 == 0) pump (10);
                 });
-                ed->setSize (700, 546); pump (200);
-                CHECK (std::abs (ed->getHeight() - 546) <= 3, "editor scales down and keeps its shape (%d x %d)", ed->getWidth(), ed->getHeight());
-                ed->setSize (1500, 1170); pump (200);
+                ed->setSize (700, 623); pump (200);
+                CHECK (std::abs (ed->getHeight() - 623) <= 3, "editor scales down and keeps its shape (%d x %d)", ed->getWidth(), ed->getHeight());
+                ed->setSize (1500, 1335); pump (200);
                 inst->setPlayHead (nullptr);
                 ed.reset();
             }

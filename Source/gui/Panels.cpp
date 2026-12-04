@@ -1,5 +1,6 @@
 #include "Panels.h"
 #include "../dsp/Bounce.h"
+#include "../dsp/Modes.h"
 #include "../PluginProcessor.h"
 
 namespace glis::ui
@@ -15,6 +16,76 @@ namespace
 {
 const juce::String dot (juce::CharPointer_UTF8 ("  \xc2\xb7  "));
 void bigKnob (Knob& k) { k.titleSize = 8.5f; k.valueSize = 10.0f; k.titleH = 15; k.valueH = 16; }
+}
+
+// ============================================================================ ModesPanel
+void modeTag (juce::Graphics& g, float right, float y, int m)
+{
+    if (m <= 0) return;
+    const juce::String t = juce::String (modeInfo (m).name) + " IS SHAPING THIS";
+    const auto f = LnF::inter (W::bold, 6.5f, 0.8f);
+    const float tw = juce::GlyphArrangement::getStringWidth (f, t) + 12.0f;
+    const juce::Rectangle<float> r (right - tw, y, tw, 13.0f);
+    g.setColour (col::blue.withAlpha (0.18f));
+    g.fillRoundedRectangle (r, 6.5f);
+    g.setColour (col::blue.withAlpha (0.8f));
+    g.drawRoundedRectangle (r.reduced (0.5f), 6.5f, 1.0f);
+    text (g, r.getCentreX(), r.getY() + 2.5f, t, col::blueHi, 6.5f, W::bold, 0, 0.8f);
+}
+
+ModesPanel::ModesPanel (GlisAudioProcessor& p)
+    : proc (p), mode (p.apvts, "mode", { "OFF", "PURE", "DUSTY", "WARBLE", "HAZE", "SHRED", "JET", "GHOST" })
+{
+    mode.setFontSize (8.5f);
+    mode.gap = 4;
+    for (auto* b : mode.buttons) b->getProperties().set ("radius", 9.0);
+    for (int m = 0; m < kNumModes; ++m)
+        mode.buttons[m]->setTooltip (juce::String (modeInfo (m).name) + ": " + modeInfo (m).line + ".");
+    addAndMakeVisible (mode);
+    for (int k = 1; k <= 4; ++k)
+    {
+        auto* kn = macros.add (new Knob (p.apvts, "macro_" + std::to_string (k), "MACRO " + juce::String (k)));
+        kn->setBlue();
+        kn->titleSize = 8.0f; kn->valueSize = 9.0f; kn->titleH = 14; kn->valueH = 14;
+        addAndMakeVisible (kn);
+    }
+    update();
+}
+
+void ModesPanel::resized()
+{
+    mode.setBounds (14, 48, 520, 22);
+    for (int k = 0; k < 4; ++k) macros[k]->setBounds (590 + k * 92, 8, 84, 84);
+}
+
+void ModesPanel::update()
+{
+    const int m = juce::jlimit (0, kNumModes - 1, (int) std::lround (proc.getPlain ("mode")));
+    if (m == shownMode) return;
+    shownMode = m;
+    const auto& info = modeInfo (m);
+    for (int k = 0; k < 4; ++k)
+    {
+        auto* kn = macros[k];
+        kn->setTitle (info.macros[(size_t) k]);
+        kn->setTooltip (info.tips[(size_t) k]);
+        kn->slider.setTooltip (info.tips[(size_t) k]);
+        kn->setAlpha (m == 0 ? 0.4f : 1.0f);
+    }
+    repaint();
+}
+
+void ModesPanel::paint (juce::Graphics& g)
+{
+    drawPanel (g, getLocalBounds().toFloat(), true, true);
+    panelTitle (g, 14.0f, 12.0f, "MODES", {}, -1);
+    text (g, 90.0f, 13.5f, "one click sets up a sound, the four macros play it (the middle is the mode's own sound)", col::label, 8.5f, W::regular);
+    const auto& info = modeInfo (shownMode);
+    juce::String line = juce::String (info.name) + ":  " + info.line;
+    if (shownMode > 0) line << "   " << juce::String (juce::CharPointer_UTF8 ("\xc2\xb7")) << "   lays over GRAINS and COLOUR, your lane and chops stay yours";
+    text (g, 14.0f, 78.0f, line, shownMode > 0 ? col::ink : col::muted, 8.0f, W::regular);
+    g.setColour (col::edge);
+    g.drawVerticalLine (566, 14.0f, (float) getHeight() - 14.0f);
 }
 
 // ============================================================================ GrainsPanel
@@ -47,10 +118,17 @@ void GrainsPanel::resized()
     lock.setBounds (290, 218, 12, 14);
 }
 
+void GrainsPanel::update()
+{
+    const int m = (int) std::lround (proc.getPlain ("mode"));
+    if (m != shownMode) { shownMode = m; repaint(); }
+}
+
 void GrainsPanel::paint (juce::Graphics& g)
 {
     drawPanel (g, getLocalBounds().toFloat(), true, false);
     panelTitle (g, 14.0f, 14.0f, "GRAINS", "how the audio is cut up and glued back", 1);
+    modeTag (g, 302.0f, 12.0f, shownMode);
     smallLabel (g, 14.0f, 221.0f, "SPEED BENDS PITCH");
 }
 
@@ -147,15 +225,46 @@ void MovesPanel::update()
 {
     const int k = (int) std::lround (proc.getPlain ("move_key"));
     for (auto* p : pads) p->update (k);
-    const juce::String keys = juce::String (noteName (k)) + " to " + juce::String (noteName (k + kNumMoves - 1));
+    // the pads answer the same six keys in every octave: C to F by default
+    juce::String keys = juce::String (noteName (k)) + " to " + juce::String (noteName (k + kNumMoves - 1));
+    keys = keys.removeCharacters ("-0123456789");
     const bool l = proc.isLearningKey();
     if (keys != shownKeys || l != keyLearn) { shownKeys = keys; keyLearn = l; repaint (0, 26, getWidth(), 16); }
+
+    // MIDI in light: flashes on every note GLIS hears and shows the last one
+    const int hits = proc.getNoteHits();
+    if (hits != hitsSeen)
+    {
+        hitsSeen = hits;
+        midiGlow = 1.0f;
+        const int n = proc.getLastNote();
+        lastNoteText = n >= 0 ? juce::String (noteName (n)) : juce::String();
+        repaint (getWidth() - 110, 8, 106, 20);
+    }
+    else if (midiGlow > 0.0f)
+    {
+        midiGlow = std::max (0.0f, midiGlow - 0.06f);
+        repaint (getWidth() - 110, 8, 106, 20);
+    }
 }
 
 void MovesPanel::paint (juce::Graphics& g)
 {
     drawPanel (g, getLocalBounds().toFloat(), true, true);
-    panelTitle (g, 14.0f, 14.0f, "MOVES", keyLearn ? "play the key you want for SPINBACK..." : "hold a pad or play " + shownKeys + ", it lands in time", -1);
+    panelTitle (g, 14.0f, 14.0f, "MOVES", keyLearn ? "play the key you want for SPINBACK..." : "hold a pad or play " + shownKeys + " in any octave, it lands in time", -1);
+    {
+        // MIDI in light
+        const float x = (float) getWidth() - 16.0f;
+        g.setColour (col::track);
+        g.fillEllipse (x - 7.0f, 15.0f, 7.0f, 7.0f);
+        if (midiGlow > 0.0f || hitsSeen > 0)
+        {
+            g.setColour (col::blueHi.withAlpha (std::max (midiGlow, hitsSeen > 0 ? 0.25f : 0.0f)));
+            g.fillEllipse (x - 7.0f, 15.0f, 7.0f, 7.0f);
+        }
+        const juce::String t = hitsSeen > 0 ? "MIDI IN  " + lastNoteText : juce::String ("NO MIDI YET");
+        text (g, x - 12.0f, 14.0f, t, hitsSeen > 0 ? col::label : col::faint, 6.5f, W::bold, 1, 1.0f);
+    }
     smallLabel (g, 14.0f, 192.0f, "QUANTISE");
     smallLabel (g, 14.0f, 217.0f, "LATCH");
     text (g, 126.0f, 216.0f, "tap once to hold, tap again to let go", col::muted, 8.0f, W::regular);
@@ -228,6 +337,8 @@ void ColourPanel::update()
         if (on != shownOn[(size_t) i]) { shownOn[(size_t) i] = on; changed = true; }
         rows[(size_t) i]->knob.repaint();
     }
+    const int m = (int) std::lround (proc.getPlain ("mode"));
+    if (m != shownMode) { shownMode = m; changed = true; }
     if (changed) repaint();
 }
 
@@ -235,6 +346,7 @@ void ColourPanel::paint (juce::Graphics& g)
 {
     drawPanel (g, getLocalBounds().toFloat(), true, false);
     panelTitle (g, 14.0f, 14.0f, "COLOUR", "flavour on the warped sound only", 1);
+    modeTag (g, 280.0f, 12.0f, shownMode);
     for (int i = 0; i < 4; ++i)
     {
         const auto& row = *rows[(size_t) i];
@@ -433,7 +545,8 @@ void ControllerPanel::update()
 {
     if (learn.getToggleState() != proc.isLearning()) learn.setToggleState (proc.isLearning(), juce::dontSendNotification);
     const int k = (int) std::lround (proc.getPlain ("move_key"));
-    const juce::String f = "MOVES on " + juce::String (noteName (k)) + " to " + juce::String (noteName (k + kNumMoves - 1));
+    const juce::String f = "MOVES on " + juce::String (noteName (k)).removeCharacters ("-0123456789") + " to "
+                         + juce::String (noteName (k + kNumMoves - 1)).removeCharacters ("-0123456789") + ", any octave";
     if (f != footer) { footer = f; repaint(); }
 }
 

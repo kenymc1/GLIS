@@ -7,7 +7,7 @@
 #include "gui/PresetBar.h"
 #include "gui/AboutSplash.h"
 
-/** GLIS's window. Everything sits on a 1000 x 780 board that scales with the window. */
+/** GLIS's window. Everything sits on a 1000 x 890 board that scales with the window. */
 class GlisAudioProcessorEditor final : public juce::AudioProcessorEditor, private juce::Timer, private glis::ui::LearnHost
 {
 public:
@@ -16,7 +16,7 @@ public:
     void paint (juce::Graphics&) override;
     void resized() override;
 
-    static constexpr int designW = 1000, designH = 780;
+    static constexpr int designW = 1000, designH = 890;
 
     /** For the tests: opens the About splash as a click on the logo would. */
     void openAbout() { if (about != nullptr) about->show(); }
@@ -52,6 +52,7 @@ private:
     glis::ui::Knob input, output;
     glis::ui::PresetBar presetBar;
     glis::ui::TimeLane lane;
+    glis::ui::ModesPanel modes;
     glis::ui::GrainsPanel grains;
     glis::ui::MovesPanel moves;
     glis::ui::ColourPanel colour;

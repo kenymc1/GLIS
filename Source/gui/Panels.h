@@ -8,6 +8,24 @@ namespace glis::ui
 /** A small badge with a number, for the CONTROLLER knobs. */
 void numberBadge (juce::Graphics& g, juce::Rectangle<float> r, int n, bool blue, bool on = true);
 
+/** MODES: one click sets up a kind of sound, and four macro knobs play it. */
+class ModesPanel final : public juce::Component
+{
+public:
+    explicit ModesPanel (GlisAudioProcessor& p);
+    void paint (juce::Graphics&) override;
+    void resized() override;
+    void update();
+private:
+    GlisAudioProcessor& proc;
+    ChoiceChips mode;
+    juce::OwnedArray<Knob> macros;
+    int shownMode = -1;
+};
+
+/** A small tag in a panel's corner saying a mode is shaping it. */
+void modeTag (juce::Graphics& g, float right, float y, int mode);
+
 /** GRAINS: how the audio is cut up and glued back. */
 class GrainsPanel final : public juce::Component
 {
@@ -15,9 +33,10 @@ public:
     explicit GrainsPanel (GlisAudioProcessor& p);
     void paint (juce::Graphics&) override;
     void resized() override;
-    void update() {}
+    void update();
 private:
     GlisAudioProcessor& proc;
+    int shownMode = 0;
     Knob size, smooth, scatter, pitch, regrab, width;
     ChoiceChips keepKey;
     LockButton lock;
@@ -53,8 +72,9 @@ private:
     juce::OwnedArray<MovePad> pads;
     ChoiceChips quantise;
     ParamToggle latch;
-    juce::String shownKeys;
+    juce::String shownKeys, lastNoteText;
     int hitsSeen = 0;
+    float midiGlow = 0.0f;
     bool keyLearn = false;
 };
 
@@ -89,6 +109,7 @@ private:
     GlisAudioProcessor& proc;
     std::array<std::unique_ptr<Row>, 4> rows;
     std::array<bool, 4> shownOn {};
+    int shownMode = 0;
     LockButton lock;
 };
 

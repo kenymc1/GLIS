@@ -2,6 +2,8 @@
 #include "dsp/Bounce.h"
 #include "PluginEditor.h"
 #include "Presets.h"
+#include "dsp/Modes.h"
+#include "Shapes.h"
 
 using namespace glis;
 
@@ -92,6 +94,10 @@ GlisAudioProcessor::GlisAudioProcessor()
         param->addListener (this);
     }
     refreshUserPresets();
+    // a new GLIS starts on the 1/16 grid with CATCH UP on. Sessions and presets saved before 0.3 don't
+    // have these, so they load with the defaults (AUTO, CATCH UP off) and play exactly as they did.
+    for (const auto& [id, val] : { std::pair<const char*, float> { "grid", 3.0f }, { "catch_up", 1.0f } })
+        if (auto* param = apvts.getParameter (id)) param->setValueNotifyingHost (param->convertTo0to1 (val));
     startTimerHz (30);
 }
 
@@ -129,6 +135,7 @@ EngineParams GlisAudioProcessor::readParams() const
     e.sizeMs = v ("size"); e.smooth = v ("smooth") * 0.01f; e.scatter = v ("scatter") * 0.01f; e.pitchSt = v ("pitch");
     e.regrab = v ("regrab") * 0.01f; e.width = v ("width") * 0.01f;
     e.pattern = i ("pattern"); e.glide = b ("glide"); e.keepKey = b ("keep_key");
+    e.grid = i ("grid"); e.catchUp = b ("catch_up");
     e.quantise = i ("quantise"); e.latch = b ("latch"); e.moveKey = i ("move_key");
     for (int m = 0; m < kNumMoves; ++m) e.movePressed[(size_t) m] = b (moveId (m));
     e.tapeOn = b ("tape_on"); e.tapeAmt = v ("tape_amt") * 0.01f;
@@ -139,6 +146,7 @@ EngineParams GlisAudioProcessor::readParams() const
     e.inGainDb = v ("in_gain"); e.outGainDb = v ("out_gain");
     for (int k = 0; k < kNumPoints; ++k) e.lane[(size_t) k] = v (laneId (k));
     for (int k = 0; k < kNumSteps; ++k) e.chop[(size_t) k] = i (chopId (k));
+    applyMode (e, i ("mode"), { v ("macro_1") * 0.01f, v ("macro_2") * 0.01f, v ("macro_3") * 0.01f, v ("macro_4") * 0.01f });
     return e;
 }
 
@@ -161,13 +169,15 @@ void GlisAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
         if (m.isNoteOn())
         {
             if (learningKey.load()) { learnedKey = m.getNoteNumber(); learningKey = false; keyHits.fetch_add (1); continue; }
-            const int mv = m.getNoteNumber() - padKey;
-            if (mv >= 0 && mv < kNumMoves) { moves.add (at, mv, true); keyHits.fetch_add (1); }
+            const int mv = padForNote (m.getNoteNumber(), padKey);
+            noteHits.fetch_add (1);
+            lastNote = m.getNoteNumber();
+            if (mv >= 0) { moves.add (at, mv, true); keyHits.fetch_add (1); }
         }
         else if (m.isNoteOff())
         {
-            const int mv = m.getNoteNumber() - padKey;
-            if (mv >= 0 && mv < kNumMoves) moves.add (at, mv, false);
+            const int mv = padForNote (m.getNoteNumber(), padKey);
+            if (mv >= 0) moves.add (at, mv, false);
         }
         else if (m.isAllNotesOff() || m.isAllSoundOff())
         {
@@ -197,6 +207,7 @@ void GlisAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
             if (auto bpm = pos->getBpm()) t.bpm = *bpm;
             if (auto q = pos->getPpqPosition()) t.ppq = *q; else t.playing = false;
             if (auto sig = pos->getTimeSignature()) { t.numerator = std::max (1, sig->numerator); t.denominator = std::max (1, sig->denominator); }
+            if (auto bar = pos->getPpqPositionOfLastBarStart()) { t.hasBarStart = true; t.barStartPpq = *bar; }
         }
     engine.process (main, readParams(), t, moves);
     if (main.getNumChannels() > 0)
@@ -258,6 +269,16 @@ void GlisAudioProcessor::flipLane()
 {
     std::vector<std::pair<juce::String, float>> v;
     for (int i = 0; i < kNumPoints; ++i) v.push_back ({ laneId (i), p (laneId (kNumPoints - 1 - i))->load() });
+    setParamsAsOne (v);
+}
+
+void GlisAudioProcessor::loadShape (int index)
+{
+    const auto& list = shapes();
+    if (index < 0 || index >= (int) list.size()) return;
+    const auto speeds = list[(size_t) index].make();
+    std::vector<std::pair<juce::String, float>> v;
+    for (int i = 0; i < kNumPoints; ++i) v.push_back ({ laneId (i), speedToLane (speeds[(size_t) i]) });
     setParamsAsOne (v);
 }
 

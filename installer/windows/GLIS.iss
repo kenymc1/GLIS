@@ -1,8 +1,8 @@
 ; Inno Setup script for GLIS (Windows 10/11, 64-bit).
-; Build: iscc /DMyVersion=0.2.0 /DBuildDir=C:\path\to\build installer\windows\GLIS.iss
+; Build: iscc /DMyVersion=0.3.0 /DBuildDir=C:\path\to\build installer\windows\GLIS.iss
 
 #ifndef MyVersion
-  #define MyVersion "0.2.0"
+  #define MyVersion "0.3.0"
 #endif
 #ifndef BuildDir
   #define BuildDir "..\..\build"

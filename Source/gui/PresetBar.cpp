@@ -144,14 +144,24 @@ void PresetBar::showMenu()
     proc.refreshUserPresets();
     const auto& list = proc.getPresets();
     juce::PopupMenu m;
-    juce::String section;
     const int current = proc.getPresetIndex();
+    // one submenu per category, in the order the presets come
+    juce::StringArray cats;
+    std::vector<juce::PopupMenu> subs;
+    std::vector<bool> hasCurrent;
     for (int i = 0; i < (int) list.size(); ++i)
     {
         const auto& pr = list[(size_t) i];
         const auto cat = pr.factoryIndex >= 0 ? pr.category : juce::String ("YOUR PRESETS");
-        if (cat != section) { section = cat; m.addSectionHeader (section); }
-        m.addItem (i + 1, pr.name + (pr.tag.isNotEmpty() ? "   " + pr.tag : juce::String()), true, i == current);
+        int c = cats.indexOf (cat);
+        if (c < 0) { cats.add (cat); subs.emplace_back(); hasCurrent.push_back (false); c = cats.size() - 1; }
+        subs[(size_t) c].addItem (i + 1, pr.name + (pr.tag.isNotEmpty() ? "   " + pr.tag : juce::String()), true, i == current);
+        if (i == current) hasCurrent[(size_t) c] = true;
+    }
+    for (int c = 0; c < cats.size(); ++c)
+    {
+        if (cats[c] == "YOUR PRESETS") m.addSeparator();
+        m.addSubMenu (cats[c] + "   (" + juce::String (subs[(size_t) c].getNumItems()) + ")", subs[(size_t) c], true, nullptr, hasCurrent[(size_t) c]);
     }
     m.addSeparator();
     m.addItem (10000, "Show preset folder");

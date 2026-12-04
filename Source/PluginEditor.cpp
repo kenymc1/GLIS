@@ -7,7 +7,7 @@ GlisAudioProcessorEditor::GlisAudioProcessorEditor (GlisAudioProcessor& p)
     : AudioProcessorEditor (&p), proc (p),
       pattern (p.apvts, "pattern", { "1", "2", "4" }),
       input (p.apvts, "in_gain", "INPUT"), output (p.apvts, "out_gain", "OUTPUT"),
-      presetBar (p), lane (p), grains (p), moves (p), colour (p), master (p), controller (p)
+      presetBar (p), lane (p), modes (p), grains (p), moves (p), colour (p), master (p), controller (p)
 {
     setLookAndFeel (&lnf);
     board.setLookAndFeel (&lnf);
@@ -15,7 +15,7 @@ GlisAudioProcessorEditor::GlisAudioProcessorEditor (GlisAudioProcessor& p)
     addAndMakeVisible (board);
     Learnable::host() = this;
 
-    for (juce::Component* c : std::initializer_list<juce::Component*> { &pattern, &input, &output, &presetBar, &lane,
+    for (juce::Component* c : std::initializer_list<juce::Component*> { &pattern, &input, &output, &presetBar, &lane, &modes,
                                                                          &grains, &moves, &colour, &master, &controller })
         board.addAndMakeVisible (c);
 
@@ -29,11 +29,12 @@ GlisAudioProcessorEditor::GlisAudioProcessorEditor (GlisAudioProcessor& p)
     output.setBounds (910, 4, 58, 68);
     presetBar.setBounds (16, 82, 968, 26);
     lane.setBounds (16, 118, 968, 212);
-    grains.setBounds (16, 340, 316, 244);
-    moves.setBounds (342, 340, 316, 244);
-    colour.setBounds (668, 340, 316, 244);
-    master.setBounds (16, 594, 544, 134);
-    controller.setBounds (570, 594, 414, 134);
+    modes.setBounds (16, 340, 968, 100);
+    grains.setBounds (16, 450, 316, 244);
+    moves.setBounds (342, 450, 316, 244);
+    colour.setBounds (668, 450, 316, 244);
+    master.setBounds (16, 704, 544, 134);
+    controller.setBounds (570, 704, 414, 134);
 
     // the GLIS logo opens About: the version, and how to play GLIS from a MIDI controller
     logoHotspot.setTooltip ("About GLIS: the version, and how to play GLIS from a MIDI controller.");
@@ -50,7 +51,12 @@ GlisAudioProcessorEditor::GlisAudioProcessorEditor (GlisAudioProcessor& p)
     setResizable (true, true);
     setResizeLimits (designW * 5 / 10, designH * 5 / 10, designW * 2, designH * 2);
     getConstrainer()->setFixedAspectRatio ((double) designW / designH);
-    setSize (designW, designH);
+    // start smaller on a short screen, so the whole window fits
+    int startW = designW;
+    if (auto* d = juce::Desktop::getInstance().getDisplays().getPrimaryDisplay())
+        if (d->userArea.getHeight() > 0 && d->userArea.getHeight() < designH + 80)
+            startW = juce::jmax (designW * 6 / 10, (int) ((double) (d->userArea.getHeight() - 80) * designW / designH));
+    setSize (startW, startW * designH / designW);
     shownMap.assign (paramDefs().size(), -2);
     startTimerHz (30);
 }
@@ -81,8 +87,9 @@ AboutInfo GlisAudioProcessorEditor::makeAboutInfo()
     juce::StringArray eight;
     for (int k = 0; k < kNumControllerParams; ++k) eight.add (juce::String (paramDefs()[(size_t) k].name).toUpperCase());
     i.tips = {
+        { "Modes and macros.", "Pick a mode under the lane for a whole sound in one click, then play its four macro knobs. OFF goes back to your own settings." },
         { "Eight knobs, ready to go.", "Most keyboards' first eight knobs land on " + eight.joinIntoString (", ") + ", in that order (Ableton Live's Configure, or your keyboard's plugin mode)." },
-        { "Moves on the keys.", "Play C2 to F2 for SPINBACK, BRAKE, HALF, REPEAT, REVERSE and GLITCH. Right-click a pad and pick Learn the pad key to move them." },
+        { "Moves on the keys.", "Play C to F in any octave (C2 to F2 in Live) for SPINBACK, BRAKE, HALF, REPEAT, REVERSE and GLITCH. Right-click a pad and pick Learn the pad key to move them." },
         { "MIDI learn anything.", "Press MIDI at the top, click a control, then turn a knob or fader. Every lane point and chop step can be learned too." },
         { "Forget a knob.", "Right-click a control and pick Forget, or Clear all MIDI learn." }
     };
@@ -141,6 +148,7 @@ void GlisAudioProcessorEditor::timerCallback()
 {
     presetBar.refresh();
     lane.update();
+    modes.update();
     grains.update();
     moves.update();
     colour.update();
@@ -156,7 +164,7 @@ void GlisAudioProcessorEditor::timerCallback()
         i = proc.isLearning() ? "MIDI LEARN is on: click a control, then turn a knob on your keyboard. Press MIDI again when you're done."
                               : "Draw the speed, drop chops on the steps, hold a MOVE when you want a spinback. Everything stays on the beat.";
     if (t1 != tempoText || sync != tempoSync || sig != sigText) { tempoText = t1; tempoSync = sync; sigText = sig; board.repaint (676, 18, 130, 44); }
-    if (i != info) { info = i; board.repaint (16, 736, 968, 24); }
+    if (i != info) { info = i; board.repaint (16, 846, 968, 24); }
 
     // MIDI learn marks
     bool changed = proc.isLearning() != learning || proc.getLearnTarget() != learnTarget;
@@ -204,10 +212,15 @@ void GlisAudioProcessorEditor::LearnOverlay::paint (juce::Graphics& g)
         if (pt || st)
         {
             const int n = std::stoi (id.substr (5)) - 1;
-            const float x0 = (float) ed.lane.getX() + TimeLane::gx + TimeLane::gw * (float) n / (float) (pt ? kNumPoints : kNumSteps);
-            const float w = TimeLane::gw / (float) (pt ? kNumPoints : kNumSteps);
-            const float y0 = (float) ed.lane.getY() + (pt ? TimeLane::gy : TimeLane::cy);
-            const juce::Rectangle<float> r (x0 - (pt ? w * 0.5f : 0.0f), y0, w, pt ? TimeLane::gh : TimeLane::ch);
+            juce::Rectangle<float> r;
+            if (pt)
+            {
+                const float w = TimeLane::gw / (float) kNumPoints;
+                const float x0 = (float) ed.lane.getX() + TimeLane::gx + w * (float) n;
+                r = { x0 - w * 0.5f, (float) ed.lane.getY() + TimeLane::gy, w, TimeLane::gh };
+            }
+            else
+                r = ed.lane.stepCell (n).translated ((float) ed.lane.getX(), (float) ed.lane.getY());
             g.setColour (col::acc.withAlpha (0.3f));
             g.fillRoundedRectangle (r, 3.0f);
             g.setColour (col::acc);
@@ -251,18 +264,18 @@ void GlisAudioProcessorEditor::paintBoard (juce::Graphics& g)
 
     // info bar
     {
-        const juce::Rectangle<float> r (16.0f, 736.0f, 968.0f, 22.0f);
+        const juce::Rectangle<float> r (16.0f, 846.0f, 968.0f, 22.0f);
         g.setColour (col::panel);
         g.fillRoundedRectangle (r, 7.0f);
         g.setColour (col::edge);
         g.drawRoundedRectangle (r.reduced (0.5f), 7.0f, 1.0f);
         g.setColour (col::acc);
-        g.fillEllipse (28.0f, 744.0f, 6.0f, 6.0f);
+        g.fillEllipse (28.0f, 854.0f, 6.0f, 6.0f);
         g.setColour (col::ink);
         g.setFont (LnF::inter (W::regular, 9.0f));
         g.drawFittedText (info, r.withTrimmedLeft (26.0f).withTrimmedRight (12.0f).toNearestInt(), juce::Justification::centredLeft, 1, 0.8f);
     }
 
-    drawCompanyLogo (g, 500.0f, 769.0f, 8.5f);
-    text (g, 984.0f, 765.0f, "v" JucePlugin_VersionString, col::muted, 7.0f, W::bold, 1, 1.6f);
+    drawCompanyLogo (g, 500.0f, 879.0f, 8.5f);
+    text (g, 984.0f, 875.0f, "v" JucePlugin_VersionString, col::muted, 7.0f, W::bold, 1, 1.6f);
 }

@@ -21,6 +21,7 @@ void Engine::prepare (double sampleRate, int)
     // the head may fall this far behind; the rest of the buffer is room for grains reading around it
     maxLag = std::max (1.0, (double) size - 10.0 * sr);
     echo.prepare ((int) (4.0 * sr));
+    jet.prepare ((int) (0.02 * sr));
     mixSm.prepare (sr, 20.0f); inSm.prepare (sr, 20.0f); outSm.prepare (sr, 20.0f); widthSm.prepare (sr, 20.0f); duckSm.prepare (sr, 30.0f);
     dcBlock.setCutoff (sr, 4.0);
     toneLp.setCutoff (sr, 800.0);
@@ -31,7 +32,10 @@ void Engine::reset()
 {
     for (auto& b : buf) std::fill (b.begin(), b.end(), 0.0f);
     for (auto& d : dryRing) d.fill (0.0f);
-    wAbs = 0; lag = laneLag = 0.0; dryPos = 0; wasMoving = false; waitIndex.fill (0);
+    wAbs = 0; lag = laneLag = bendLag = 0.0; dryPos = 0; wasMoving = false; waitIndex.fill (0);
+    lastStepIdx = -1; lanePatternIdx = 0; lastCatchIdx = -1;
+    lastRaw.fill (false); tapPending.fill (false); tapUntil.fill (-1.0e18);
+    jet.reset(); jetPhase = 0.0; jetFbL = jetFbR = 0.0f;
     for (auto& g : grains) g = {};
     spawnCounter = 0.0f;
     internalPpq = 0.0; lastSynced = false; firstBlock = true; lastStep = -1; lastPatternQ = -1.0; lastPatternIdx = 0;
@@ -128,7 +132,20 @@ void Engine::process (juce::AudioBuffer<float>& buffer, const EngineParams& p, c
     const bool synced = t.hasHost && t.playing;
     const double tempo = std::clamp (t.bpm > 1.0 ? t.bpm : 120.0, 20.0, 400.0);
     const double qps = tempo / 60.0 / sr;
-    const double ppq0 = synced ? t.ppq : internalPpq;
+    const double barQ = 4.0 * std::max (1, t.numerator) / std::max (1, t.denominator);
+    // Bars start where the host says they do. In a song whose time signature changed earlier, the quarter-note count
+    // no longer lands on whole bars, so we shift our count to put the pattern back on the host's bar lines.
+    double barShift = 0.0;
+    if (synced && t.hasBarStart)
+    {
+        const double into = t.ppq - t.barStartPpq;
+        if (into >= -1.0e-6 && into < barQ + 1.0e-3)
+        {
+            barShift = (double) std::llround (t.barStartPpq / barQ) * barQ - t.barStartPpq;
+            if (std::abs (barShift) < 1.0e-6) barShift = 0.0;
+        }
+    }
+    const double ppq0 = synced ? t.ppq + barShift : internalPpq;
     const bool jumped = synced != lastSynced || std::abs (ppq0 - internalPpq) > 0.25;
     const double predictedPpq = internalPpq;   // where the song would be had it not jumped
     lastSynced = synced;
@@ -137,11 +154,12 @@ void Engine::process (juce::AudioBuffer<float>& buffer, const EngineParams& p, c
     if (firstBlock) justStarted = true;
     if (firstBlock || jumped)
     {
-        lag = laneLag = 0.0;
+        lag = laneLag = bendLag = 0.0;
         lastStep = -1;
+        lastStepIdx = -1;
+        tapPending.fill (false); tapUntil.fill (-1.0e18);
     }
 
-    const double barQ = 4.0 * std::max (1, t.numerator) / std::max (1, t.denominator);
     const double patternQ = patternBars (p.pattern) * barQ;
 
     // where patterns begin, for the drag-out recorder. After a jump, a block that starts right on a pattern line counts as a start.
@@ -158,7 +176,9 @@ void Engine::process (juce::AudioBuffer<float>& buffer, const EngineParams& p, c
     if (moved) lastPatternIdx = (juce::int64) std::floor ((ppq0 - 0.5 * qps) / patternQ);
     lastPatternQ = patternQ;
     firstBlock = false;
-    const double stepQ = patternQ / kNumSteps;
+    const double stepQ = gridStepQ (p.grid, patternQ);
+    stepCount = gridStepCount (p.grid, patternQ);
+    constexpr double catchQ = 0.25;           // CATCH UP drops back in on a 1/16 line
     const double samplesPerQ = 1.0 / qps;
     const double stepLen = stepQ * samplesPerQ;
     const double quant = quantiseQ (p.quantise);
@@ -183,6 +203,10 @@ void Engine::process (juce::AudioBuffer<float>& buffer, const EngineParams& p, c
     const float toneT = std::clamp (p.tone, -12.0f, 12.0f);
     const float toneLow = dbToGain (-0.5f * toneT), toneHigh = dbToGain (0.5f * toneT);
     const float regrab = clamp01 (p.regrab) * 0.92f;
+    const float jetAmt = clamp01 (p.jetAmt);
+    const float jetFb = 0.9f * clamp01 (p.jetReso);
+    const float jetNorm = 1.0f / (1.0f + 0.45f * jetAmt);
+    const double jetInc = 1.0 / std::max (64.0, std::clamp (p.jetRateQ, 0.125, 64.0) * samplesPerQ);
     if (std::abs (p.lowKeepHz - lowHzSet) > 0.5f)
     {
         lowHzSet = p.lowKeepHz;
@@ -224,7 +248,12 @@ void Engine::process (juce::AudioBuffer<float>& buffer, const EngineParams& p, c
         for (int m = 0; m < kNumMoves; ++m)
         {
             const auto mm = (size_t) m;
-            const bool req = keyHeld[mm] || latched[mm] || p.movePressed[mm];
+            const bool raw = keyHeld[mm] || latched[mm] || p.movePressed[mm];
+            // a quick tap let go before its QUANTISE line still plays, for one QUANTISE length
+            if (raw) tapPending[mm] = false;
+            else if (lastRaw[mm] && waiting[mm] && ! active[mm]) tapPending[mm] = true;
+            lastRaw[mm] = raw;
+            const bool req = raw || tapPending[mm] || ppq < tapUntil[mm];
             if (! req) { active[mm] = waiting[mm] = false; }
             else if (! lastRequest[mm] && ! active[mm])
             {
@@ -233,6 +262,7 @@ void Engine::process (juce::AudioBuffer<float>& buffer, const EngineParams& p, c
             }
             if (waiting[mm] && quant > 0.0 && (juce::int64) std::floor (ppq / quant + 1.0e-9) != waitIndex[mm]) startMove (m, ppq, quant);
             if (waiting[mm] && quant <= 0.0) startMove (m, ppq, quant);
+            if (tapPending[mm] && active[mm]) { tapPending[mm] = false; tapUntil[mm] = ppq + std::max (quant, 0.25); }
             lastRequest[mm] = req;
             anyMove = anyMove || active[mm];
         }
@@ -240,21 +270,36 @@ void Engine::process (juce::AudioBuffer<float>& buffer, const EngineParams& p, c
 
         // ---- the pattern: lane speed and chop steps
         const double phase = wrap01 (ppq / patternQ);
-        if (const auto pIdx = (juce::int64) std::floor (ppq / patternQ + 1.0e-9); pIdx != lastPatternIdx)
+        const auto pIdx = (juce::int64) std::floor (ppq / patternQ + 1.0e-9);
+        if (pIdx != lastPatternIdx)
         {
             if (pIdx == lastPatternIdx + 1) patternStartAt = i;
             lastPatternIdx = pIdx;
         }
-        const int step = std::clamp ((int) (phase * kNumSteps), 0, kNumSteps - 1);
+        // which grid step we're on; past the 32nd (a long pattern on a fine grid) the steps play again
+        const bool autoGrid = p.grid == 0;
+        const auto lanePIdx = (juce::int64) std::floor (ppq / patternQ);
+        const auto stepIdx = autoGrid ? (juce::int64) std::clamp ((int) (phase * kNumSteps), 0, kNumSteps - 1)
+                                      : std::max<juce::int64> (0, (juce::int64) std::floor (phase * patternQ / stepQ + 1.0e-9));
+        const int step = (int) (stepIdx % kNumSteps);
         bool laneJump = false;
-        if (step != lastStep)
+        if (lastStep < 0 || stepIdx != lastStepIdx || (! autoGrid && lanePIdx != lanePatternIdx))
         {
-            const bool restart = lastStep < 0 || step < lastStep;
-            if (restart && std::abs (laneLag) > 0.5) { laneLag = 0.0; laneJump = true; }
+            // a new pattern starts back at "now"
+            const bool restart = lastStep < 0 || (autoGrid ? step < lastStep : lanePIdx != lanePatternIdx);
+            if (restart)
+            {
+                if (std::abs (laneLag) > 0.5) { laneLag = 0.0; laneJump = true; }
+                bendLag = 0.0;
+            }
             stepChop = p.chop[(size_t) step];
+            // CATCH UP: a chop is a moment. Once a step with no chop comes, the lane plays where it would have without it.
+            if (p.catchUp && ! restart && stepChop == chopNone && std::abs (laneLag - bendLag) > 0.5) { laneLag = bendLag; laneJump = true; }
             if (stepChop == chopRepeat) { laneLag += stepLen; laneJump = true; }
             subIndex = -1;
             lastStep = step;
+            lastStepIdx = stepIdx;
+            lanePatternIdx = lanePIdx;
         }
         if (stepChop == chopGlitch)
         {
@@ -268,17 +313,32 @@ void Engine::process (juce::AudioBuffer<float>& buffer, const EngineParams& p, c
         }
         float laneTarget = 1.0f + p.speedDepth * (laneSpeedAt (p.lane, p.glide, phase) - 1.0f);
         laneTarget = std::clamp (laneTarget, -3.0f, 3.0f);
+        const float bendTarget = laneTarget;
         if (stepChop == chopSkip) laneTarget = 2.0f;
         laneSm += (laneTarget - laneSm) * speedCoeff;
         laneLag += 1.0 - (double) laneSm;
+        bendLag += 1.0 - (double) (stepChop == chopSkip ? bendTarget : laneSm);
         if (laneLag < 0.0) { laneLag += std::max (stepLen, (double) sizeSamples); laneJump = true; }
+        if (bendLag < 0.0) bendLag += std::max (stepLen, (double) sizeSamples);
         // never further back than what has been recorded, or you'd hear the silence before your track started
         const double heardLimit = std::min (maxLag, (double) std::max<juce::int64> (0, wAbs - kLatency));
         if (laneLag > heardLimit) laneLag = heardLimit;
+        if (bendLag > heardLimit) bendLag = heardLimit;
+        // CATCH UP: once the lane is back at normal speed, a slow-down or a stop drops back in time on the next 1/16
+        if (const auto ci = (juce::int64) std::floor (ppq / catchQ + 1.0e-9); ci != lastCatchIdx)
+        {
+            lastCatchIdx = ci;
+            if (p.catchUp && stepChop == chopNone && std::abs (bendTarget - 1.0f) < 0.02f && std::abs (laneSm - 1.0f) < 0.05f && std::abs (laneLag) > 0.5)
+            {
+                laneLag = bendLag = 0.0;
+                laneJump = true;
+            }
+        }
         if (i == 0 && resyncPending)
         {
             // a new preset or set: back to "now" at once
             resyncPending = false;
+            bendLag = 0.0;
             if (std::abs (laneLag) > 0.5) { laneLag = 0.0; laneJump = true; }
         }
 
@@ -350,7 +410,7 @@ void Engine::process (juce::AudioBuffer<float>& buffer, const EngineParams& p, c
             wowPhase += 0.55 / sr; flutterPhase += 6.5 / sr;
             if (wowPhase >= 1.0) wowPhase -= 1.0;
             if (flutterPhase >= 1.0) flutterPhase -= 1.0;
-            rate *= 1.0f + tapeAmt * (0.007f * (float) std::sin (kTwoPi * wowPhase) + 0.0025f * (float) std::sin (kTwoPi * flutterPhase));
+            rate *= 1.0f + tapeAmt * std::max (0.0f, p.wowScale) * (0.007f * (float) std::sin (kTwoPi * wowPhase) + 0.0025f * (float) std::sin (kTwoPi * flutterPhase));
         }
         rate = std::clamp (rate, -8.0f, 8.0f);
         if (doJump) jump (rate, grainSize, taper, p.scatter);
@@ -423,6 +483,22 @@ void Engine::process (juce::AudioBuffer<float>& buffer, const EngineParams& p, c
             echo.write (wl + dr * echoFb, wr + dl * echoFb);   // ping-pong
             echo.advance();
             wl += dl * echoLevel; wr += dr * echoLevel;
+        }
+        if (jetAmt > 0.0f)
+        {
+            // JET: a short comb that sweeps up and down in time with your song
+            jetPhase += jetInc;
+            if (jetPhase >= 1.0) jetPhase -= std::floor (jetPhase);
+            const float lfoL = 0.5f - 0.5f * (float) std::cos (kTwoPi * jetPhase);
+            const float lfoR = 0.5f - 0.5f * (float) std::cos (kTwoPi * (jetPhase + 0.17));
+            const float lo = 0.35f, hi = 0.35f + 7.5f * jetAmt;
+            const float dl = jet.read (0, (lo + (hi - lo) * lfoL) * 0.001f * (float) sr);
+            const float dr = jet.read (1, (lo + (hi - lo) * lfoR) * 0.001f * (float) sr);
+            jet.write (wl + jetFbL, wr + jetFbR);
+            jet.advance();
+            jetFbL = std::tanh (dl * jetFb); jetFbR = std::tanh (dr * jetFb);
+            wl = (wl + jetAmt * dl) * jetNorm;
+            wr = (wr + jetAmt * dr) * jetNorm;
         }
         {
             const float lo0 = toneLp.process (wl, 0), lo1 = toneLp.process (wr, 1);

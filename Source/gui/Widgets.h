@@ -46,6 +46,7 @@ public:
     void paint (juce::Graphics&) override;
     void resized() override;
     void setBlue() { makeBlue (slider); titleColour = col::label; }
+    void setTitle (juce::String t) { if (t != title) { title = std::move (t); repaint(); } }
 
     /** Text under the knob; defaults to the parameter's own text. */
     std::function<juce::String (float plain)> format;

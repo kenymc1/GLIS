@@ -6,9 +6,9 @@ This copy of GLIS isn't signed by Apple or Microsoft yet, so your computer will 
 
 ## Mac (macOS 11 or later, Apple Silicon or Intel)
 
-1. Double-click **GLIS-0.2.0-mac.pkg**. If you got a .zip, double-click it first to get the .pkg.
+1. Double-click **GLIS-0.3.0-mac.pkg**. If you got a .zip, double-click it first to get the .pkg.
 2. macOS says it can't check the file for malware. That's because it isn't signed yet. Click **Done** (or **OK**).
-3. Open **System Settings > Privacy & Security**. Scroll down to the message about GLIS-0.2.0-mac.pkg and click **Open Anyway**. Enter your Mac password, then click **Open Anyway** again.
+3. Open **System Settings > Privacy & Security**. Scroll down to the message about GLIS-0.3.0-mac.pkg and click **Open Anyway**. Enter your Mac password, then click **Open Anyway** again.
    - On macOS 14 (Sonoma) or older, you can instead right-click the .pkg, choose **Open**, then click **Open**.
 4. Follow the installer. It installs:
    - **VST3:** for Ableton Live and most music apps
@@ -19,7 +19,7 @@ The first time you open the GLIS app, macOS asks to use the microphone. Say **OK
 
 ## Windows (10 or 11, 64-bit)
 
-1. Double-click **GLIS-0.2.0-windows.exe**. If you got a .zip, right-click it, choose **Extract All**, then open the .exe inside.
+1. Double-click **GLIS-0.3.0-windows.exe**. If you got a .zip, right-click it, choose **Extract All**, then open the .exe inside.
    - Your web browser may warn about the download first. Choose **Keep** (in Edge, click **...** then **Keep**, then **Show more > Keep anyway**).
 2. Windows shows **"Windows protected your PC"**. Click **More info**, then **Run anyway**.
 3. Click **Yes** when Windows asks for permission, then follow the installer. The plugin goes to `C:\Program Files\Common Files\VST3`, the folder every music app checks.
@@ -38,7 +38,27 @@ In Logic or GarageBand, GLIS is under **Audio FX > Audio Units > McEastlandAudio
 2. Open a preset like **Tape Stop Bar** or **Scratch Hands**. The teal line in the TIME LANE is the speed: drag it down to slow, stop or reverse, up for double speed.
 3. Click the grey boxes under the lane to drop chops: **RPT** repeats, **GATE** cuts, **SKIP** jumps ahead, **GLCH** stutters.
 4. Hold a pad in MOVES, like **SPINBACK**. It starts on the next 1/16 so it lands in time, and lets go when you let go.
-5. Want your keyboard to play the moves? Make a MIDI track, set its **MIDI To** to the track GLIS is on (pick GLIS in the second box), arm it, and play **C2 to F2**.
+5. Want your keyboard to play the moves? See **Play the MOVES from your keyboard in Live** below.
+6. Pick a MODE under the lane, like **DUSTY** or **JET**, and turn its four macro knobs. **OFF** goes back to your own settings.
+
+## Play the MOVES from your keyboard in Live
+
+GLIS is an audio effect, so in Live it only hears MIDI that a MIDI track sends to it:
+
+1. Make a new MIDI track (**Create > Insert MIDI Track**). Leave it empty.
+2. In that track's **MIDI From**, pick your keyboard (or **All Ins**).
+3. In its **MIDI To**, pick the audio track GLIS is on. In the box under it, pick **GLIS**. (Can't see the In/Out boxes? Click the small **I/O** button at the right of the tracks.)
+4. Arm the MIDI track (the record button), or set its **Monitor** to **In**.
+5. Play **C, C#, D, D#, E and F** in any octave: SPINBACK, BRAKE, HALF, REPEAT, REVERSE and GLITCH. The light next to MOVES flashes and shows each note GLIS hears.
+
+In Live's piano roll, the pads sit at **C2 to F2** (notes 48 to 53, where middle C is C3), and the same six notes answer in every other octave too, so C1 to F1 and C3 to F3 work as well. Draw notes on that MIDI track to play the moves from a clip. A tap shorter than the QUANTISE step still plays one full step.
+
+## Stay in time
+
+- **CATCH UP** (under the lane, on in new GLIS windows and the factory presets): after a slow-down, a stop or a chop, your track drops back in time with the song on the next 1/16. Turn it off for the 0.2 feel, where a bend runs late until the pattern starts again.
+- **GRID**: **1/4**, **1/8** or **1/16** makes every chop step that note length, and drawing on the lane snaps to it. A 6/8 or 7/8 song lines up on its own eighths. **AUTO** is the old way: 32 steps spread across the pattern.
+- GLIS follows Live's bars, so a time signature change in your song starts the pattern on the new bar.
+- Sets saved with GLIS 0.2 open on AUTO with CATCH UP off, so they play exactly as before.
 
 ## Drag the sound out
 

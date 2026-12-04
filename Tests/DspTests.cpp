@@ -2,6 +2,10 @@
 #include "dsp/Engine.h"
 #include "dsp/Recorder.h"
 #include "dsp/Bounce.h"
+#include "dsp/Modes.h"
+#include "Shapes.h"
+#include <set>
+#include <cstring>
 #include <cstdio>
 #include <functional>
 #include <random>
@@ -382,6 +386,234 @@ int main()
         rd.reset();
         CHECK (writeBounce ({}, dir.getChildFile ("empty.wav")).failed(), "an empty take makes no file");
         dir.deleteRecursively();
+    }
+
+    // ------------------------------------------------------------------ 0.3: staying in time with the song
+    std::printf ("CATCH UP: back in time with the song after a slow-down\n");
+    {
+        // the first beat at half speed, then normal speed: by the time it is back to 1x, GLIS is half a beat late
+        auto p = cleanParams();
+        p.pattern = 1; p.glide = false;
+        for (int i = 0; i < 4; ++i) p.lane[(size_t) i] = speedToLane (0.5f);
+        double lateOff = -1.0, lateOn = -1.0, lateOnBar2 = -1.0;
+        Engine e1, e2;
+        run (e1, p, 3.0, sine (220.0f), [&] (int b, EngineParams&, Transport&, MoveEvents&)
+        {
+            if (b == (2 * beat) / kBlock) lateOff = e1.currentLag();
+        });
+        p.catchUp = true;
+        run (e2, p, 3.0, sine (220.0f), [&] (int b, EngineParams&, Transport&, MoveEvents&)
+        {
+            if (b == (2 * beat) / kBlock) lateOn = e2.currentLag();
+            if (b == (bar + beat / 2) / kBlock) lateOnBar2 = e2.currentLag();
+        });
+        CHECK (std::abs (lateOff - beat / 2.0) < 0.03 * beat, "0.2 behaviour, CATCH UP off: still half a beat late on beat 3 (%.0f samples)", lateOff);
+        CHECK (lateOn >= 0.0 && lateOn < 2.0, "CATCH UP on: right on the beat again by beat 3 (%.1f samples late)", lateOn);
+        CHECK (lateOnBar2 >= 0.0 && lateOnBar2 < 2.0, "and still on the beat in bar 2 (%.1f samples late)", lateOnBar2);
+    }
+
+    std::printf ("CATCH UP: a repeat doesn't push the rest of the pattern late\n");
+    {
+        const int stepLen = beat / 4;   // AUTO, 2 bars: a step is a 1/16
+        auto p = cleanParams();
+        p.chop[6] = chopRepeat;
+        double lateOff = -1.0, lateOn = -1.0, inRepeat = -1.0;
+        Engine e1, e2;
+        run (e1, p, 2.0, sine (300.0f), [&] (int b, EngineParams&, Transport&, MoveEvents&)
+        {
+            if (b * kBlock > 9 * stepLen + 600 && lateOff < 0.0) lateOff = e1.currentLag();
+        });
+        p.catchUp = true;
+        run (e2, p, 2.0, sine (300.0f), [&] (int b, EngineParams&, Transport&, MoveEvents&)
+        {
+            if (b * kBlock > 6 * stepLen + 600 && inRepeat < 0.0) inRepeat = e2.currentLag();
+            if (b * kBlock > 9 * stepLen + 600 && lateOn < 0.0) lateOn = e2.currentLag();
+        });
+        CHECK (std::abs (lateOff - stepLen) < 2.0, "0.2 behaviour: after one RPT step the rest of the pattern is a step late (%.0f samples)", lateOff);
+        CHECK (std::abs (inRepeat - stepLen) < 2.0, "CATCH UP on: the repeat still plays (%.0f samples back)", inRepeat);
+        CHECK (lateOn >= 0.0 && lateOn < 2.0, "CATCH UP on: the next steps are back on time (%.1f samples late)", lateOn);
+    }
+
+    std::printf ("Song bars line up after a time signature change\n");
+    {
+        // three bars of 3/4 earlier in the song, so 4/4 bars now start at 9, 13, 17... quarter notes
+        auto p = cleanParams();
+        p.pattern = 0;   // 1 bar
+        float phaseHostBars = -1.0f, phaseCounted = -1.0f, midHostBars = -1.0f;
+        auto at = [&] (bool tellBars)
+        {
+            return [&, tellBars] (int, EngineParams&, Transport& t, MoveEvents&)
+            {
+                t.ppq += 9.0;
+                t.hasBarStart = tellBars;
+                t.barStartPpq = 9.0 + 4.0 * std::floor ((t.ppq - 9.0) / 4.0);
+            };
+        };
+        Engine e1, e2;
+        int blk = 0;
+        run (e1, p, 2.5, sine (220.0f), [&] (int b, EngineParams& pp, Transport& t, MoveEvents& mv)
+        {
+            at (true) (b, pp, t, mv);
+            if (b == 2) phaseHostBars = e1.phaseNow.load();
+            if (b == (beat * 2) / kBlock + 1) midHostBars = e1.phaseNow.load();
+            blk = b;
+        });
+        run (e2, p, 1.0, sine (220.0f), [&] (int b, EngineParams& pp, Transport& t, MoveEvents& mv)
+        {
+            at (false) (b, pp, t, mv);
+            if (b == 2) phaseCounted = e2.phaseNow.load();
+        });
+        CHECK (phaseHostBars < 0.02f, "with the DAW's bar starts, the pattern starts on the song's bar (%.3f through)", phaseHostBars);
+        CHECK (std::abs (midHostBars - 0.5f) < 0.03f, "and is half way through on beat 3 (%.3f)", midHostBars);
+        CHECK (std::abs (phaseCounted - 0.25f) < 0.02f, "counting bars from the start of the song alone would put it a beat off (%.3f through)", phaseCounted);
+        (void) blk;
+    }
+
+    std::printf ("GRID: chop steps as 1/4, 1/8 and 1/16 notes\n");
+    {
+        CHECK (gridStepCount (0, 8.0) == 32 && gridStepCount (0, 3.0) == 32, "AUTO keeps 32 steps across any pattern");
+        CHECK (gridStepCount (1, 4.0) == 4 && gridStepCount (2, 4.0) == 8 && gridStepCount (3, 4.0) == 16, "a 4/4 bar has 4 quarters, 8 eighths, 16 sixteenths");
+        CHECK (gridStepCount (2, 3.0) == 6 && gridStepCount (3, 3.0) == 12, "a 6/8 bar has 6 eighths, 12 sixteenths");
+        CHECK (gridStepCount (3, 3.5) == 14 && gridStepCount (1, 3.5) == 4, "a 7/8 bar: 14 sixteenths, and quarters round up to 4");
+        CHECK (gridStepCount (3, 16.0) == 64, "4 bars of 1/16 is 64 steps, so the 32 steps play twice");
+
+        // 6/8, 1 bar, 1/8 grid: step 2 is exactly the second eighth note
+        const int eighth = beat / 2;
+        auto p = cleanParams();
+        p.pattern = 0; p.grid = 2;
+        p.chop[1] = chopGate;
+        Engine e;
+        int steps = 0;
+        auto out = run (e, p, 2.0, sine (300.0f), [&] (int, EngineParams&, Transport& t, MoveEvents&)
+        {
+            t.numerator = 6; t.denominator = 8;
+            steps = e.stepCount.load();
+        });
+        const int L = Engine::kLatency;
+        const float gated = rms (out, L + eighth + eighth / 4, L + 2 * eighth - eighth / 8);
+        const float before = rms (out, L + eighth / 4, L + eighth - eighth / 8);
+        const float after = rms (out, L + 2 * eighth + eighth / 4, L + 3 * eighth);
+        CHECK (steps == 6, "6/8 at 1/8: 6 steps in the bar (%d)", steps);
+        CHECK (gated < 0.02f * before && after > 0.5f * before, "GATE on step 2 cuts exactly the second eighth note (%.4f, around it %.3f and %.3f)", gated, before, after);
+        // and the bar after: 6/8 bars are 3 quarter notes, so step 2 comes back 3 quarters later
+        const int barLen = 6 * eighth;
+        const float gated2 = rms (out, L + barLen + eighth + eighth / 4, L + barLen + 2 * eighth - eighth / 8);
+        CHECK (gated2 < 0.02f * before, "and again in the next 6/8 bar (%.4f)", gated2);
+
+        // 4 bars at 1/16: step 1 plays at bar 1 and again at bar 3
+        auto p4 = cleanParams();
+        p4.pattern = 2; p4.grid = 3;
+        p4.chop[0] = chopGate;
+        Engine e4;
+        auto out4 = run (e4, p4, 5.0, sine (300.0f));
+        const int six = beat / 4;
+        const float g1 = rms (out4, L + six / 4, L + six - six / 8);
+        const float g3 = rms (out4, L + 2 * bar + six / 4, L + 2 * bar + six - six / 8);
+        const float open = rms (out4, L + 2 * bar + 2 * six, L + 2 * bar + 3 * six);
+        CHECK (g1 < 0.02f * open && g3 < 0.02f * open, "4 bars at 1/16: step 1 cuts bar 1 and bar 3 (%.4f, %.4f against %.3f)", g1, g3, open);
+    }
+
+    std::printf ("MOVES: a quick tap still plays\n");
+    {
+        auto p = cleanParams();
+        p.quantise = 3;   // 1/4
+        Engine e;
+        float speedAfterLine = 0.0f;
+        bool everOn = false;
+        run (e, p, 2.0, sine (300.0f), [&] (int b, EngineParams&, Transport&, MoveEvents& mv)
+        {
+            const int at = b * kBlock;
+            if (b == (beat / 3) / kBlock) mv.add (0, 4, true);          // REVERSE pressed a third of the way into beat 1
+            if (b == (beat / 3) / kBlock + 2) mv.add (0, 4, false);     // and let go 20 ms later, before beat 2
+            if (at > beat + 2000 && at < beat + 3000) speedAfterLine = e.speedNow.load();
+            if ((e.movesActive.load() >> 4) & 1) everOn = true;
+        });
+        CHECK (everOn && speedAfterLine < -0.9f, "a tap let go before the QUANTISE line plays on the line (%.2fx just after beat 2)", speedAfterLine);
+
+        // on 1/16, pressed and let go inside one block
+        auto p2 = cleanParams();
+        p2.quantise = 1;
+        Engine e2;
+        int activeBlocks = 0;
+        run (e2, p2, 2.0, sine (300.0f), [&] (int b, EngineParams&, Transport&, MoveEvents& mv)
+        {
+            if (b == 40) { mv.add (0, 4, true); mv.add (200, 4, false); }
+            if ((e2.movesActive.load() >> 4) & 1) ++activeBlocks;
+        });
+        const int expect = (beat / 4) / kBlock;
+        CHECK (activeBlocks >= expect - 1 && activeBlocks <= expect + 2, "a tap inside one block plays a whole 1/16 (%d blocks, a 1/16 is about %d)", activeBlocks, expect);
+    }
+
+    std::printf ("MODES\n");
+    {
+        EngineParams a = cleanParams(), b = cleanParams();
+        applyMode (b, 0, { 0.9f, 0.1f, 0.3f, 0.7f });
+        CHECK (std::memcmp (&a.speedDepth, &b.speedDepth, sizeof (float)) == 0 && a.sizeMs == b.sizeMs && a.tapeOn == b.tapeOn && a.jetAmt == b.jetAmt
+               && a.tone == b.tone && a.pitchSt == b.pitchSt && a.crushOn == b.crushOn, "OFF leaves your settings exactly as they are");
+
+        auto lanes = cleanParams();
+        lanes.lane = {};
+        for (int i = 0; i < kNumPoints; ++i) lanes.lane[(size_t) i] = speedToLane (i < 8 ? 1.0f : (i < 16 ? 0.5f : (i < 24 ? -1.0f : 1.5f)));
+        lanes.chop[3] = chopRepeat; lanes.chop[12] = chopGlitch; lanes.chop[20] = chopSkip;
+        Engine eo;
+        auto offOut = run (eo, lanes, 3.0, sine (220.0f));
+        bool allSafe = true;
+        float worst = 0.0f;
+        int bad = -1;
+        for (int m = 1; m < kNumModes; ++m)
+            for (float mac : { 0.0f, 0.5f, 1.0f })
+            {
+                auto p = lanes;
+                applyMode (p, m, { mac, mac, mac, mac });
+                Engine e;
+                auto out = run (e, p, 3.0, sine (220.0f));
+                float peak = 0.0f;
+                bool finite = true;
+                for (int c = 0; c < 2; ++c)
+                    for (int i = 0; i < out.getNumSamples(); ++i)
+                    {
+                        const float x = out.getSample (c, i);
+                        if (! std::isfinite (x)) finite = false;
+                        peak = std::max (peak, std::abs (x));
+                    }
+                if (! finite || peak > 2.0f) { allSafe = false; bad = m; }
+                worst = std::max (worst, peak);
+            }
+        CHECK (allSafe, "all 7 modes, macros at 0, middle and full, over a lane with chops: no blow-ups (loudest %.2f, bad mode %d)", worst, bad);
+
+        auto jp = lanes;
+        applyMode (jp, 6, { 0.8f, 0.8f, 0.5f, 0.5f });
+        Engine ej;
+        auto jet = run (ej, jp, 3.0, sine (220.0f));
+        double diff = 0.0;
+        for (int i = beat; i < 5 * beat; ++i) diff += std::pow (jet.getSample (0, i) - offOut.getSample (0, i), 2.0);
+        const float d = (float) std::sqrt (diff / (4 * beat));
+        CHECK (d > 0.02f, "JET changes the sound (rms difference %.3f)", d);
+
+        auto gp = cleanParams();
+        applyMode (gp, 7, { 1.0f, 0.5f, 0.5f, 0.5f });
+        CHECK (gp.keepKey && std::abs (gp.pitchSt - 12.0f) < 0.01f, "GHOST's SHIFT all the way up is an octave, in key (%.0f st)", gp.pitchSt);
+    }
+
+    std::printf ("SHAPES\n");
+    {
+        const auto& list = shapes();
+        std::set<std::string> names;
+        bool inRange = true, playable = true;
+        for (const auto& sh : list)
+        {
+            names.insert (sh.name);
+            const auto sp = sh.make();
+            for (float v : sp) if (! std::isfinite (v) || v < -2.0f || v > 2.0f) inRange = false;
+            auto p = cleanParams();
+            for (int i = 0; i < kNumPoints; ++i) p.lane[(size_t) i] = speedToLane (sp[(size_t) i]);
+            Engine e;
+            auto out = run (e, p, 1.2, sine (220.0f));
+            for (int i = 0; i < out.getNumSamples(); ++i) if (! std::isfinite (out.getSample (0, i)) || std::abs (out.getSample (0, i)) > 2.0f) playable = false;
+        }
+        CHECK (list.size() == 24 && names.size() == list.size(), "24 shapes, each with its own name (%d, %d names)", (int) list.size(), (int) names.size());
+        CHECK (inRange, "every shape stays between reverse 2x and forward 2x");
+        CHECK (playable, "every shape plays cleanly");
     }
 
     std::printf ("\n%d checks, %d failed\n", checks, failures);

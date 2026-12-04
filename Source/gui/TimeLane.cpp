@@ -1,5 +1,6 @@
 #include "TimeLane.h"
 #include "../PluginProcessor.h"
+#include "../Shapes.h"
 
 namespace glis::ui
 {
@@ -25,6 +26,7 @@ const char* chopTip (int k)
 
 TimeLane::TimeLane (GlisAudioProcessor& p)
     : proc (p), motion (p.apvts, "glide", { "STEP", "GLIDE" }),
+      grid (p.apvts, "grid", { "AUTO", "1/4", "1/8", "1/16" }), catchUp (p.apvts, "catch_up", "CATCH UP"),
       laneLock ([&p] { return p.isLocked (0); }, [&p] (bool b) { p.setLocked (0, b); }),
       chopLock ([&p] { return p.isLocked (1); }, [&p] (bool b) { p.setLocked (1, b); })
 {
@@ -34,7 +36,7 @@ TimeLane::TimeLane (GlisAudioProcessor& p)
         b->getProperties().set ("radius", 9.0);
         b->getProperties().set ("fontSize", 8.5f);
     }
-    for (auto* b : { &clear, &flip })
+    for (auto* b : { &clear, &flip, &shapesButton })
     {
         b->getProperties().set ("radius", 9.0);
         b->getProperties().set ("fontSize", 8.5f);
@@ -53,12 +55,20 @@ TimeLane::TimeLane (GlisAudioProcessor& p)
         else proc.clearLane();
     };
     flip.onClick = [this] { proc.flipLane(); };
+    shapesButton.setTooltip ("SHAPES: ready-made speed curves for the lane: stops, speed-ups, reverses, rhythms and drifts.");
+    shapesButton.onClick = [this] { shapesMenu(); };
+    grid.setFontSize (7.5f);
+    grid.gap = 3;
+    for (auto* b : grid.buttons) b->getProperties().set ("radius", 8.0);
+    catchUp.getProperties().set ("radius", 8.0);
+    catchUp.getProperties().set ("fontSize", 7.5f);
     motion.setFontSize (8.0f);
     motion.gap = 3;
     for (auto* b : motion.buttons) b->getProperties().set ("radius", 9.0);
     laneLock.setTooltip ("LOCK: RANDOMISE leaves the time lane alone while it's locked.");
     chopLock.setTooltip ("LOCK: RANDOMISE leaves the chop steps alone while it's locked.");
-    for (juce::Component* c : std::initializer_list<juce::Component*> { &draw, &line, &curve, &motion, &clear, &flip, &laneLock, &chopLock })
+    for (juce::Component* c : std::initializer_list<juce::Component*> { &draw, &line, &curve, &motion, &clear, &flip, &shapesButton,
+                                                                          &grid, &catchUp, &laneLock, &chopLock })
         addAndMakeVisible (c);
     setTool (Tool::draw);
     setMouseCursor (juce::MouseCursor::CrosshairCursor);
@@ -66,6 +76,7 @@ TimeLane::TimeLane (GlisAudioProcessor& p)
 
 void TimeLane::resized()
 {
+    shapesButton.setBounds (440, 10, 62, 18);
     draw.setBounds (520, 10, 50, 18);
     line.setBounds (574, 10, 44, 18);
     curve.setBounds (622, 10, 52, 18);
@@ -74,6 +85,8 @@ void TimeLane::resized()
     flip.setBounds (896, 10, 42, 18);
     laneLock.setBounds (944, 12, 12, 14);
     chopLock.setBounds (34, (int) (cy + ch) - 12, 10, 12);
+    grid.setBounds (84, (int) (cy + ch) + 6, 164, 16);
+    catchUp.setBounds (256, (int) (cy + ch) + 6, 70, 16);
 }
 
 void TimeLane::setTool (Tool t)
@@ -89,9 +102,54 @@ int TimeLane::xToPoint (float x) const
     return juce::jlimit (0, kNumPoints - 1, (int) std::floor ((x - gx) / gw * (float) kNumPoints));
 }
 
-int TimeLane::xToStep (float x) const
+float TimeLane::cellW() const
 {
-    return juce::jlimit (0, kNumSteps - 1, (int) std::floor ((x - gx) / gw * (float) kNumSteps));
+    return shownGrid > 0 ? gw * shownCellFrac : gw / (float) kNumSteps;
+}
+
+int TimeLane::xToCell (float x) const
+{
+    return juce::jlimit (0, cells() - 1, (int) std::floor ((x - gx) / cellW()));
+}
+
+int TimeLane::cellOfPoint (int i) const
+{
+    // with fewer grid cells than lane points, drawing snaps to the cells
+    if (shownGrid <= 0 || cells() >= kNumPoints) return i;
+    return juce::jlimit (0, cells() - 1, (int) std::floor ((float) i / (float) kNumPoints / shownCellFrac + 1.0e-4f));
+}
+
+juce::Rectangle<float> TimeLane::stepCell (int step) const
+{
+    const float w = cellW();
+    const float x0 = gx + w * (float) step;
+    return { x0, cy, std::max (1.0f, std::min (w, gx + gw - x0)), ch };
+}
+
+void TimeLane::shapesMenu()
+{
+    const auto& list = shapes();
+    juce::PopupMenu m;
+    m.addSectionHeader ("SHAPES  replace the lane with a ready-made curve");
+    juce::StringArray groups;
+    std::vector<juce::PopupMenu> subs;
+    for (int i = 0; i < (int) list.size(); ++i)
+    {
+        const auto& sh = list[(size_t) i];
+        int gi = groups.indexOf (sh.group);
+        if (gi < 0) { groups.add (sh.group); subs.emplace_back(); gi = groups.size() - 1; }
+        subs[(size_t) gi].addItem (i + 1, juce::String (sh.name) + "   " + juce::String (sh.line));
+    }
+    for (int gi = 0; gi < groups.size(); ++gi) m.addSubMenu (groups[gi], subs[(size_t) gi]);
+    m.addSeparator();
+    m.addItem (1000, "Undo goes back to your own lane", false);
+    juce::Component::SafePointer<TimeLane> safe (this);
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&shapesButton), [safe] (int r)
+    {
+        if (safe == nullptr || r <= 0 || r >= 1000) return;
+        safe->proc.loadShape (r - 1);
+        safe->repaint();
+    });
 }
 
 float TimeLane::lane (int i) const { return proc.getPlain (laneId (i)); }
@@ -109,10 +167,14 @@ void TimeLane::setPoint (int i, float u)
 void TimeLane::writeShape (int i0, float u0, int i1, float u1, bool curved)
 {
     if (i1 < i0) { std::swap (i0, i1); std::swap (u0, u1); }
-    const int n = i1 - i0;
+    // on a GRID coarser than the lane, every point in a cell takes the cell's value, so the speed moves in steps
+    const int c0 = cellOfPoint (i0), c1 = cellOfPoint (i1);
+    while (i0 > 0 && cellOfPoint (i0 - 1) == c0) --i0;
+    while (i1 < kNumPoints - 1 && cellOfPoint (i1 + 1) == c1) ++i1;
+    const int n = c1 - c0;
     for (int i = i0; i <= i1; ++i)
     {
-        float t = n == 0 ? 1.0f : (float) (i - i0) / (float) n;
+        float t = n == 0 ? 1.0f : (float) (cellOfPoint (i) - c0) / (float) n;
         if (curved) t = t * t;
         setPoint (i, u0 + (u1 - u0) * t);
     }
@@ -130,13 +192,13 @@ void TimeLane::mouseDown (const juce::MouseEvent& e)
     }
     if (inSteps (pos))
     {
-        const int s = xToStep (pos.x);
-        const int k = (int) std::lround (proc.getPlain (chopId (s)));
+        const int c = xToCell (pos.x);
+        const int k = (int) std::lround (proc.getPlain (chopId (c % kNumSteps)));
         paintKind = e.mods.isShiftDown() ? 0 : (k + 1) % (int) chopNames().size();
         proc.beginEdit();
         dragging = true;
-        proc.setParamPlain (chopId (s), (float) paintKind);
-        lastPoint = s;
+        proc.setParamPlain (chopId (c % kNumSteps), (float) paintKind);
+        lastPoint = c;
         return;
     }
     if (! inGraph (pos)) return;
@@ -146,7 +208,7 @@ void TimeLane::mouseDown (const juce::MouseEvent& e)
     dragFrom = lastPoint = xToPoint (pos.x);
     dragFromU = lastU = yToU (pos.y);
     dragNow = pos;
-    if (tool == Tool::draw) setPoint (dragFrom, dragFromU);
+    if (tool == Tool::draw) writeShape (dragFrom, dragFromU, dragFrom, dragFromU, false);
     repaint();
 }
 
@@ -156,12 +218,12 @@ void TimeLane::mouseDrag (const juce::MouseEvent& e)
     const auto pos = e.position;
     if (paintKind >= 0)
     {
-        const int s = xToStep (pos.x);
-        if (s != lastPoint)
+        const int c = xToCell (pos.x);
+        if (c != lastPoint)
         {
-            for (int i = std::min (s, lastPoint); i <= std::max (s, lastPoint); ++i)
-                proc.setParamPlain (chopId (i), (float) paintKind);
-            lastPoint = s;
+            for (int i = std::min (c, lastPoint); i <= std::max (c, lastPoint); ++i)
+                proc.setParamPlain (chopId (i % kNumSteps), (float) paintKind);
+            lastPoint = c;
         }
         return;
     }
@@ -195,7 +257,7 @@ void TimeLane::mouseUp (const juce::MouseEvent& e)
 void TimeLane::mouseMove (const juce::MouseEvent& e)
 {
     const int hp = inGraph (e.position) ? xToPoint (e.position.x) : -1;
-    const int hs = inSteps (e.position) ? xToStep (e.position.x) : -1;
+    const int hs = inSteps (e.position) ? xToCell (e.position.x) : -1;
     if (hp != hoverPoint || hs != hoverStep) { hoverPoint = hp; hoverStep = hs; repaint(); }
 }
 
@@ -251,8 +313,10 @@ juce::String TimeLane::getTooltip()
     }
     if (hoverStep >= 0)
     {
-        const int k = (int) std::lround (proc.getPlain (chopId (hoverStep)));
-        return "Step " + juce::String (hoverStep + 1) + ": " + juce::String (chopTip (k))
+        const int st = hoverStep % kNumSteps;
+        const int k = (int) std::lround (proc.getPlain (chopId (st)));
+        const juce::String again = hoverStep >= kNumSteps ? " (step " + juce::String (st + 1) + " playing again)" : juce::String();
+        return "Step " + juce::String (st + 1) + again + ": " + juce::String (chopTip (k))
              + ". Click to change it, drag to paint more steps, shift-click to clear, right-click for the list.";
     }
     return {};
@@ -276,9 +340,13 @@ void TimeLane::update()
     const int pat = (int) std::lround (proc.getPlain ("pattern"));
     const int gl = (int) std::lround (proc.getPlain ("glide"));
     const int num = e.sigNum.load(), den = e.sigDen.load();
-    if (pat != shownPattern || gl != shownGlide || num != shownNum || den != shownDen)
+    const int gr = (int) std::lround (proc.getPlain ("grid"));
+    if (pat != shownPattern || gl != shownGlide || num != shownNum || den != shownDen || gr != shownGrid)
     {
-        shownPattern = pat; shownGlide = gl; shownNum = juce::jlimit (1, 16, num); shownDen = den;
+        shownPattern = pat; shownGlide = gl; shownNum = juce::jlimit (1, 16, num); shownDen = den; shownGrid = gr;
+        const double patternQ = (double) patternBars (pat) * (double) shownNum * 4.0 / (double) juce::jmax (1, den);
+        shownCells = gridStepCount (gr, patternQ);
+        shownCellFrac = (float) (gridStepQ (gr, patternQ) / patternQ);
         changed = true;
     }
 
@@ -311,7 +379,7 @@ void TimeLane::paint (juce::Graphics& g)
     const auto r = getLocalBounds().toFloat();
     drawPanel (g, r, true, false);
     text (g, 16.0f, 12.0f, "TIME LANE", col::acc, 10.5f, W::extraBold, -1, 3.2f);
-    text (g, 112.0f, 13.5f, "draw how fast your audio plays, then drop chops on the steps below", col::label, 8.5f, W::regular);
+    text (g, 112.0f, 13.5f, "draw how fast your audio plays, drop chops below", col::label, 8.5f, W::regular);
     smallLabel (g, 726.0f, 15.0f, "MOTION", 1);
 
     const juce::Rectangle<float> graph (gx, gy, gw, gh);
@@ -344,6 +412,14 @@ void TimeLane::paint (juce::Graphics& g)
         if (b < beats && (beats <= 16 || b % 2 == 0))
             text (g, x + 3.0f, gy + 2.0f, juce::String (b / shownNum + 1) + "." + juce::String (b % shownNum + 1),
                   barLine ? col::label : col::faint, 6.5f, W::bold);
+    }
+
+    // GRID lines, where drawing snaps
+    if (shownGrid > 0 && cellW() >= 5.0f)
+    {
+        g.setColour (col::edge.withAlpha (0.28f));
+        for (int c = 1; c < cells(); ++c)
+            g.drawVerticalLine ((int) std::round (gx + cellW() * (float) c), gy, gy + gh);
     }
 
     // the output's level along the pattern
@@ -482,12 +558,16 @@ void TimeLane::paint (juce::Graphics& g)
     // chop steps
     text (g, gx - 8.0f, cy + 8.0f, "CHOP", col::label, 7.5f, W::extraBold, 1, 1.2f);
     text (g, gx - 8.0f, cy + 19.0f, "STEPS", col::muted, 6.0f, W::bold, 1, 1.2f);
-    const float sw = gw / (float) kNumSteps;
-    for (int i = 0; i < kNumSteps; ++i)
+    for (int i = 0; i < cells(); ++i)
     {
-        const auto cell = juce::Rectangle<float> (gx + (float) i * sw + 1.0f, cy, sw - 2.0f, ch);
-        const int k = shownChop[(size_t) i];
+        const auto full = stepCell (i);
+        if (full.getWidth() < 2.0f) continue;
+        const auto cell = full.withTrimmedLeft (1.0f).withTrimmedRight (1.0f);
+        const int k = shownChop[(size_t) (i % kNumSteps)];
         const bool hot = i == hoverStep;
+        const bool again = i >= kNumSteps;   // over 32 cells, the steps play again
+        juce::Graphics::ScopedSaveState ss (g);
+        if (again) g.setOpacity (0.55f);
         if (k == 0)
         {
             g.setColour (hot ? col::track.brighter (0.25f) : col::track.withAlpha (0.85f));
@@ -499,7 +579,8 @@ void TimeLane::paint (juce::Graphics& g)
             juce::ColourGradient gr (c.brighter (0.25f), 0.0f, cell.getY(), c.darker (0.15f), 0.0f, cell.getBottom(), false);
             g.setGradientFill (gr);
             g.fillRoundedRectangle (cell, 3.0f);
-            text (g, cell.getCentreX(), cell.getCentreY() - 4.5f, chopNames()[(size_t) k], col::onInk, 6.0f, W::extraBold, 0, 0.3f);
+            if (cell.getWidth() >= 16.0f)
+                text (g, cell.getCentreX(), cell.getCentreY() - 4.5f, chopNames()[(size_t) k], col::onInk, cell.getWidth() >= 24.0f ? 6.0f : 5.0f, W::extraBold, 0, 0.3f);
             if (hot) { g.setColour (juce::Colours::white.withAlpha (0.7f)); g.drawRoundedRectangle (cell, 3.0f, 1.0f); }
         }
     }
@@ -533,9 +614,14 @@ void TimeLane::paint (juce::Graphics& g)
         text (g, box.getCentreX(), box.getY() + 3.0f, t, col::ink, 7.5f, W::bold, 0);
     }
 
-    text (g, gx, cy + ch + 8.0f,
-          juce::String (juce::CharPointer_UTF8 ("RPT repeat  \xc2\xb7  GATE cut  \xc2\xb7  SKIP jump ahead  \xc2\xb7  GLCH grain burst")),
+    smallLabel (g, gx, cy + ch + 9.5f, "GRID");
+    text (g, 340.0f, cy + ch + 8.0f,
+          juce::String (juce::CharPointer_UTF8 ("RPT repeat  \xc2\xb7  GATE cut  \xc2\xb7  SKIP jump  \xc2\xb7  GLCH burst")),
           col::muted, 7.5f, W::regular);
-    text (g, gx + gw, cy + ch + 8.0f, juce::String (juce::CharPointer_UTF8 ("every step and point is MIDI-learnable  \xc2\xb7  shift-click CLEAR to clear the steps")), col::faint, 7.5f, W::regular, 1);
+    juce::String right;
+    if (shownGrid > 0 && cells() > kNumSteps) right = juce::String (cells()) + " steps: the 32 play again";
+    else if (shownGrid > 0 && cells() < kNumSteps) right = juce::String (cells()) + " steps: steps 1 to " + juce::String (cells()) + " play";
+    else right = "every step and point is MIDI-learnable";
+    text (g, gx + gw, cy + ch + 8.0f, right, col::faint, 7.5f, W::regular, 1);
 }
 } // namespace glis::ui

@@ -52,6 +52,8 @@ public:
     // ---- the time lane
     void clearLane();
     void flipLane();
+    /** Puts a curve from the SHAPES library on the lane (one undo step). */
+    void loadShape (int index);
     void clearChops();
     /** A pad on the screen: down or up (in LATCH mode a press toggles it). */
     void padPress (int move, bool down);
@@ -102,6 +104,9 @@ public:
     bool isLearningKey() const { return learningKey.load(); }
     /** Goes up whenever a key plays a move, for the screen. */
     int getKeyHits() const { return keyHits.load(); }
+    /** Goes up with every note that reaches GLIS, pad key or not, so the screen can show MIDI is arriving. */
+    int getNoteHits() const { return noteHits.load(); }
+    int getLastNote() const { return lastNote.load(); }
 
     glis::EngineParams readParams() const;
 
@@ -143,7 +148,7 @@ private:
 
     // MIDI learn (the audio thread reads the map and queues moves; the message thread applies them)
     std::atomic<bool> learning { false }, learningKey { false };
-    std::atomic<int> learnTarget { -1 }, learnedCc { -1 }, learnedKey { -1 }, keyHits { 0 };
+    std::atomic<int> learnTarget { -1 }, learnedCc { -1 }, learnedKey { -1 }, keyHits { 0 }, noteHits { 0 }, lastNote { -1 };
     std::array<std::atomic<int>, 128> ccToParam;
     struct CcMove { int param; float value; };
     std::array<CcMove, 256> ccQueue {};
