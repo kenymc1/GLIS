@@ -90,7 +90,7 @@ AboutInfo GlisAudioProcessorEditor::makeAboutInfo()
         { "Modes and macros.", "Pick a mode under the lane for a whole sound in one click, then play its four macro knobs. OFF goes back to your own settings." },
         { "Eight knobs, ready to go.", "Most keyboards' first eight knobs land on " + eight.joinIntoString (", ") + ", in that order (Ableton Live's Configure, or your keyboard's plugin mode)." },
         { "Moves on the keys.", "Play C to F in any octave (C2 to F2 in Live) for SPINBACK, BRAKE, HALF, REPEAT, REVERSE and GLITCH. Right-click a pad and pick Learn the pad key to move them." },
-        { "MIDI learn anything.", "Press MIDI at the top, click a control, then turn a knob or fader. Every lane point and chop step can be learned too." },
+        { "MIDI learn anything.", "Press MIDI at the top, click a control, then turn a knob or fader. Every chop step can be learned too." },
         { "Forget a knob.", "Right-click a control and pick Forget, or Clear all MIDI learn." }
     };
     return i;
@@ -162,7 +162,7 @@ void GlisAudioProcessorEditor::timerCallback()
     auto i = hoverText();
     if (i.isEmpty())
         i = proc.isLearning() ? "MIDI LEARN is on: click a control, then turn a knob on your keyboard. Press MIDI again when you're done."
-                              : "Draw the speed, drop chops on the steps, hold a MOVE when you want a spinback. Everything stays on the beat.";
+                              : "Add nodes to set the speed, drop chops on the steps, hold a MOVE when you want a spinback. Everything stays on the beat.";
     if (t1 != tempoText || sync != tempoSync || sig != sigText) { tempoText = t1; tempoSync = sync; sigText = sig; board.repaint (676, 18, 130, 44); }
     if (i != info) { info = i; board.repaint (16, 846, 968, 24); }
 

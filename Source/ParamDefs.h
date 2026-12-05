@@ -15,6 +15,7 @@ constexpr int kNumPoints = 32;      // points on the time lane, spread over the 
 constexpr int kNumSteps = 32;       // chop steps, spread over the pattern
 constexpr int kNumMoves = 6;        // the hold pads
 constexpr int kNumControllerParams = 8;
+constexpr int kMaxNodes = 64;       // nodes on the time lane (0.4 and later)
 
 /** Lane point ids: lane_01 .. lane_32, and chop step ids: chop_01 .. chop_32. */
 inline const std::string& laneId (int i)
@@ -36,6 +37,20 @@ inline const std::string& chopId (int i)
         return v;
     }();
     return ids[(size_t) std::clamp (i, 0, kNumSteps - 1)];
+}
+
+/** Node ids (0.4): "nodes" is how many there are, then for each node its time (nt_01), speed (nu_01) and bend (nb_01). */
+inline const std::string& nodeId (char what, int i)
+{
+    static const std::vector<std::string> ids = []
+    {
+        std::vector<std::string> v;
+        for (const char* pre : { "nt_", "nu_", "nb_" })
+            for (int k = 1; k <= kMaxNodes; ++k) v.push_back (pre + std::string (k < 10 ? "0" : "") + std::to_string (k));
+        return v;
+    }();
+    const int g = what == 't' ? 0 : (what == 'u' ? 1 : 2);
+    return ids[(size_t) (g * kMaxNodes + std::clamp (i, 0, kMaxNodes - 1))];
 }
 
 /** The moves, in pad order. */
@@ -97,6 +112,7 @@ struct ParamDef
     std::vector<std::string> choices;
     std::string tip;
     int version = 1;
+    bool automatable = true;
 };
 
 inline const std::vector<ParamDef>& paramDefs()
@@ -200,6 +216,18 @@ inline const std::vector<ParamDef>& paramDefs()
             F ("macro_" + std::to_string (k), "Macro " + std::to_string (k), 0, 100, 50, "%",
                "MACRO " + std::to_string (k) + ": what it does depends on the MODE. The middle is the mode's own sound.");
         for (size_t k = firstNew; k < d.size(); ++k) d[k].version = 2;
+
+        // ---- added in 0.4: the time lane's nodes. They're edited on the lane (not automated), so hosts don't
+        // list them. With "nodes" at 0 the 32 points above play, which is how every set made before 0.4 sounds.
+        const size_t firstNodes = d.size();
+        I ("nodes", "Lane Nodes", 0, kMaxNodes, 0, "NODES: how many nodes the time lane has. 0 plays the 32 points instead.");
+        for (int i = 0; i < kMaxNodes; ++i)
+            F (nodeId ('t', i), "Node " + std::to_string (i + 1) + " Time", 0, 1, 0, "", "Where this node sits in the pattern.");
+        for (int i = 0; i < kMaxNodes; ++i)
+            F (nodeId ('u', i), "Node " + std::to_string (i + 1) + " Speed", 0, 1, kLaneNormal, "lane", "The speed at this node.");
+        for (int i = 0; i < kMaxNodes; ++i)
+            F (nodeId ('b', i), "Node " + std::to_string (i + 1) + " Bend", -1, 1, 0, "", "How the speed bends on the way to the next node.");
+        for (size_t k = firstNodes; k < d.size(); ++k) { d[k].version = 3; d[k].automatable = false; }
         return d;
     }();
     return defs;

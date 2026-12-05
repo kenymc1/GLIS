@@ -9,6 +9,12 @@ using namespace glis;
 
 namespace
 {
+/** How closely SHAPES and RANDOMISE keep their curves when they turn into nodes (in speed: 0.03 = 3%). */
+constexpr float kShapeFit = 0.03f;
+}
+
+namespace
+{
 juce::String formatValue (const ParamDef& d, float v)
 {
     if (d.unit == "%")  return juce::String (juce::roundToInt (v)) + "%";
@@ -51,7 +57,8 @@ juce::AudioProcessorValueTreeState::ParameterLayout GlisAudioProcessor::createLa
                 layout.add (std::make_unique<juce::AudioParameterFloat> (id, d.name, range, d.def,
                     juce::AudioParameterFloatAttributes()
                         .withLabel (d.unit == "lane" ? juce::String() : juce::String (d.unit))
-                        .withStringFromValueFunction ([def] (float v, int) { return formatValue (def, v); })));
+                        .withStringFromValueFunction ([def] (float v, int) { return formatValue (def, v); })
+                        .withAutomatable (d.automatable)));
                 break;
             }
             case ParamDef::Bool:
@@ -71,7 +78,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout GlisAudioProcessor::createLa
                     juce::AudioParameterIntAttributes().withStringFromValueFunction ([isKey] (int v, int)
                     {
                         return isKey ? juce::String (noteName (v)) : juce::String (v);
-                    })));
+                    }).withAutomatable (d.automatable)));
                 break;
             }
         }
@@ -145,6 +152,14 @@ EngineParams GlisAudioProcessor::readParams() const
     e.lowKeepHz = v ("low_keep"); e.duck = v ("duck"); e.tone = v ("tone"); e.mix = v ("mix") * 0.01f;
     e.inGainDb = v ("in_gain"); e.outGainDb = v ("out_gain");
     for (int k = 0; k < kNumPoints; ++k) e.lane[(size_t) k] = v (laneId (k));
+    e.nodes.n = i ("nodes");
+    for (int k = 0; k < e.nodes.n; ++k)
+    {
+        e.nodes.t[(size_t) k] = v (nodeId ('t', k));
+        e.nodes.u[(size_t) k] = v (nodeId ('u', k));
+        e.nodes.b[(size_t) k] = v (nodeId ('b', k));
+    }
+    e.nodes.tidy();
     for (int k = 0; k < kNumSteps; ++k) e.chop[(size_t) k] = i (chopId (k));
     applyMode (e, i ("mode"), { v ("macro_1") * 0.01f, v ("macro_2") * 0.01f, v ("macro_3") * 0.01f, v ("macro_4") * 0.01f });
     return e;
@@ -258,28 +273,77 @@ void GlisAudioProcessor::endEdit()
     if (gestureDepth > 0 && --gestureDepth == 0) pushUndo (std::move (gestureStart));
 }
 
+LaneNodes GlisAudioProcessor::getNodes() const
+{
+    const bool glide = getPlain ("glide") > 0.5f;
+    if (! hasNodes())
+    {
+        std::array<float, kNumPoints> pts {};
+        for (int i = 0; i < kNumPoints; ++i) pts[(size_t) i] = getPlain (laneId (i));
+        return nodesFromPoints (pts, glide, 0.0f);
+    }
+    LaneNodes L;
+    L.n = juce::jlimit (0, kMaxNodes, (int) std::lround (getPlain ("nodes")));
+    for (int k = 0; k < L.n; ++k)
+    {
+        L.t[(size_t) k] = getPlain (nodeId ('t', k));
+        L.u[(size_t) k] = getPlain (nodeId ('u', k));
+        L.b[(size_t) k] = getPlain (nodeId ('b', k));
+    }
+    L.tidy();
+    return L;
+}
+
+std::vector<std::pair<juce::String, float>> GlisAudioProcessor::nodePairs (const LaneNodes& given)
+{
+    auto L = given;
+    L.tidy();
+    if (L.n == 0) L.add (0.0f, kLaneNormal);   // an empty lane plays at normal speed
+    std::vector<std::pair<juce::String, float>> v;
+    v.push_back ({ "nodes", (float) L.n });
+    for (int k = 0; k < kMaxNodes; ++k)
+    {
+        const bool on = k < L.n;
+        v.push_back ({ nodeId ('t', k), on ? L.t[(size_t) k] : 0.0f });
+        v.push_back ({ nodeId ('u', k), on ? L.u[(size_t) k] : kLaneNormal });
+        v.push_back ({ nodeId ('b', k), on ? L.b[(size_t) k] : 0.0f });
+    }
+    return v;
+}
+
+void GlisAudioProcessor::writeNodes (const LaneNodes& nodes)
+{
+    // the count goes last when nodes are added, first when they go, so the engine never plays a half-written slot
+    const auto v = nodePairs (nodes);
+    const int newCount = (int) v.front().second;
+    const int oldCount = hasNodes() ? (int) std::lround (getPlain ("nodes")) : 0;
+    auto set = [this] (const juce::String& id, float val)
+    {
+        if (auto* raw = apvts.getRawParameterValue (id); raw != nullptr && std::abs (raw->load() - val) > 1.0e-6f) setParamPlain (id, val);
+    };
+    if (newCount < oldCount) set ("nodes", (float) newCount);
+    for (size_t k = 1; k < v.size(); ++k) set (v[k].first, v[k].second);
+    if (newCount >= oldCount) set ("nodes", (float) newCount);
+}
+
 void GlisAudioProcessor::clearLane()
 {
-    std::vector<std::pair<juce::String, float>> v;
-    for (int i = 0; i < kNumPoints; ++i) v.push_back ({ laneId (i), kLaneNormal });
-    setParamsAsOne (v);
+    LaneNodes L;
+    L.add (0.0f, kLaneNormal);
+    setParamsAsOne (nodePairs (L));
 }
 
 void GlisAudioProcessor::flipLane()
 {
-    std::vector<std::pair<juce::String, float>> v;
-    for (int i = 0; i < kNumPoints; ++i) v.push_back ({ laneId (i), p (laneId (kNumPoints - 1 - i))->load() });
-    setParamsAsOne (v);
+    setParamsAsOne (nodePairs (flipNodes (getNodes(), getPlain ("glide") > 0.5f)));
 }
 
 void GlisAudioProcessor::loadShape (int index)
 {
     const auto& list = shapes();
     if (index < 0 || index >= (int) list.size()) return;
-    const auto speeds = list[(size_t) index].make();
-    std::vector<std::pair<juce::String, float>> v;
-    for (int i = 0; i < kNumPoints; ++i) v.push_back ({ laneId (i), speedToLane (speeds[(size_t) i]) });
-    setParamsAsOne (v);
+    // the curve becomes a few nodes you can move: bent runs turn into one bent segment
+    setParamsAsOne (nodePairs (nodesFromSpeeds (list[(size_t) index].make(), getPlain ("glide") > 0.5f, kShapeFit)));
 }
 
 void GlisAudioProcessor::clearChops()
@@ -619,9 +683,10 @@ void GlisAudioProcessor::randomise()
                 lane[(size_t) (at + i)] = s;
             }
         }
-        for (int i = 0; i < kNumPoints; ++i) v.push_back ({ laneId (i), speedToLane (lane[(size_t) i]) });
+        const bool glideNow = chance (0.7f);
+        for (const auto& [id, val] : nodePairs (nodesFromSpeeds (lane, glideNow, kShapeFit))) v.push_back ({ id.toStdString(), val });
         v.push_back ({ "pattern", (float) r.nextInt (2) + (chance (0.2f) ? 1.0f : 0.0f) });
-        v.push_back ({ "glide", chance (0.7f) ? 1.0f : 0.0f });
+        v.push_back ({ "glide", glideNow ? 1.0f : 0.0f });
         v.push_back ({ "speed", uni (70, 130) });
     }
     if (! isLocked (1))

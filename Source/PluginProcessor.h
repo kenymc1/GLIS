@@ -50,6 +50,14 @@ public:
     void endEdit();
 
     // ---- the time lane
+    /** The lane as nodes. A set made before 0.4 has none, so its 32 points come back as the fewest nodes that
+        play them exactly (nothing is written until you edit). */
+    glis::LaneNodes getNodes() const;
+    bool hasNodes() const { return getPlain ("nodes") > 0.5f; }
+    /** Writes the lane's nodes (only what changed). Wrap a drag in beginEdit()/endEdit() for one undo step. */
+    void writeNodes (const glis::LaneNodes& nodes);
+    /** Every node parameter for these nodes, for one-step changes (RANDOMISE, SHAPES). */
+    static std::vector<std::pair<juce::String, float>> nodePairs (const glis::LaneNodes& nodes);
     void clearLane();
     void flipLane();
     /** Puts a curve from the SHAPES library on the lane (one undo step). */

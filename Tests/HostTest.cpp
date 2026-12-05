@@ -187,7 +187,14 @@ int main (int argc, char** argv)
         for (auto* p : inst->getParameters()) if (! p->getName (64).startsWith ("MIDI CC")) params.add (p);
         if (sr == 44100.0)
         {
-            CHECK (params.size() >= 90 && params.size() < 140, "%d GLIS parameters exposed to the host", params.size());
+            int automatable = 0;
+            for (auto* p : params) if (p->isAutomatable()) ++automatable;
+            CHECK (automatable >= 90 && automatable < 140, "%d GLIS parameters can be automated", automatable);
+            // 0.4: the lane's nodes are saved with the set but aren't offered for automation
+            auto* nodeCount = find (*inst, "Lane Nodes");
+            CHECK (nodeCount != nullptr && find (*inst, "Node 64 Bend") != nullptr && ! nodeCount->isAutomatable() && ! find (*inst, "Node 1 Speed")->isAutomatable(),
+                   "the lane's 64 nodes are saved with the set but kept off the automation list");
+            CHECK (nodeCount != nullptr && nodeCount->getValue() < 0.001f, "a fresh GLIS starts with no nodes, so the 32 points play as before");
             CHECK (inst->getName() == "GLIS", "name is GLIS");
             CHECK (inst->acceptsMidi(), "takes MIDI, so keys can play the moves");
             CHECK (inst->getMainBusNumInputChannels() == 2 && inst->getMainBusNumOutputChannels() == 2, "stereo in, stereo out (%d in, %d out)",

@@ -177,22 +177,26 @@ void MovePad::paint (juce::Graphics& g)
 {
     auto r = getLocalBounds().toFloat().reduced (1.0f);
     const bool hot = lit || down;
+    const auto mc = moveColour (move);
     if (hot)
     {
         for (int i = 3; i > 0; --i)
         {
-            g.setColour (col::blue.withAlpha (0.07f));
+            g.setColour (mc.withAlpha (0.08f));
             g.fillRoundedRectangle (r.expanded ((float) i * 1.2f), 8.0f + (float) i);
         }
-        g.setGradientFill (col::blueGrad (r));
+        g.setGradientFill (juce::ColourGradient (mc.brighter (0.25f), r.getX(), r.getY(), mc.darker (0.35f), r.getX(), r.getBottom(), false));
         g.fillRoundedRectangle (r, 8.0f);
     }
     else
     {
-        g.setColour (col::panel2.interpolatedWith (col::blue, waiting ? 0.12f + 0.1f * std::sin (pulse) : (held ? 0.12f : 0.0f)));
+        g.setColour (col::panel2.interpolatedWith (mc, waiting ? 0.12f + 0.1f * std::sin (pulse) : (held ? 0.14f : 0.0f)));
         g.fillRoundedRectangle (r, 8.0f);
-        g.setColour (waiting || held ? col::blue.withAlpha (0.8f) : (isMouseOver() ? col::edge.brighter (0.5f) : col::edge));
+        g.setColour (waiting || held ? mc.withAlpha (0.85f) : (isMouseOver() ? mc.withAlpha (0.55f) : col::edge.interpolatedWith (mc, 0.25f)));
         g.drawRoundedRectangle (r, 8.0f, 1.0f);
+        // colour strip: matches this move's colour on the time lane
+        g.setColour (mc.withAlpha (0.9f));
+        g.fillRoundedRectangle (r.getCentreX() - 10.0f, r.getBottom() - 6.0f, 20.0f, 2.5f, 1.25f);
     }
     text (g, r.getCentreX(), r.getCentreY() - 13.0f, moveName (move), hot ? col::onInk : col::ink, 9.5f, W::extraBold, 0, 1.2f);
     text (g, r.getCentreX(), r.getCentreY() + 4.0f, waiting ? juce::String ("WAITING") : juce::String (noteName (key + move)),

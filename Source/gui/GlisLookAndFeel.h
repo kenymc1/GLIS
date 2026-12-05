@@ -26,6 +26,17 @@ namespace col
     const juce::Colour blueHi { 255, 170, 120 };
     const juce::Colour onInk  { 6, 22, 26 };       // text on a teal or coral fill
 
+    // ---- one colour for each effect (0.4), shared by the lane, the chop steps, the legend and the pads
+    const juce::Colour fxFast  { 255, 193, 69 };    // faster than normal: amber
+    const juce::Colour fxSlow  { 79, 157, 255 };    // slower: blue
+    const juce::Colour fxStop  { 255, 77, 106 };    // stopped: red
+    const juce::Colour fxRev   { 165, 123, 255 };   // reverse: violet
+    const juce::Colour fxRpt   { 155, 227, 90 };    // RPT: lime
+    const juce::Colour fxGate  { 169, 182, 196 };   // GATE: slate
+    const juce::Colour fxSkip  { 255, 127, 58 };    // SKIP: orange
+    const juce::Colour fxGlch  { 255, 92, 214 };    // GLCH: pink
+    const juce::Colour fxSpin  { 214, 124, 255 };   // SPINBACK: orchid, in the reverse family
+
     /** The teal gradient, left to right. */
     juce::ColourGradient orange (juce::Rectangle<float> r, float alpha = 1.0f);
     /** The coral gradient, left to right. */
@@ -63,6 +74,30 @@ using LnF = GlisLookAndFeel;
 /** Marks a component as blue (the detail colour) instead of orange. */
 inline void makeBlue (juce::Component& c) { c.getProperties().set ("blue", true); }
 inline bool isBlue (const juce::Component& c) { return (bool) c.getProperties().getWithDefault ("blue", false); }
+
+/** What a speed does, for colour: 0 normal, 1 slower, 2 stopped, 3 reverse, 4 faster. */
+inline int speedZone (float s) noexcept
+{
+    if (s < -0.04f) return 3;
+    if (std::abs (s) <= 0.04f) return 2;
+    if (s < 0.96f) return 1;
+    if (s > 1.04f) return 4;
+    return 0;
+}
+inline juce::Colour zoneColour (int zone)
+{
+    switch (zone) { case 1: return col::fxSlow; case 2: return col::fxStop; case 3: return col::fxRev; case 4: return col::fxFast; default: return col::acc; }
+}
+/** A chop step's colour (RPT, GATE, SKIP, GLCH). */
+inline juce::Colour chopColour (int kind)
+{
+    switch (kind) { case 1: return col::fxRpt; case 2: return col::fxGate; case 3: return col::fxSkip; case 4: return col::fxGlch; default: return col::track; }
+}
+/** A move pad's colour: the colour of what it does on the lane. */
+inline juce::Colour moveColour (int move)
+{
+    switch (move) { case 0: return col::fxSpin; case 1: return col::fxStop; case 2: return col::fxSlow; case 3: return col::fxRpt; case 4: return col::fxRev; default: return col::fxGlch; }
+}
 
 /** Draws text whose top sits at y. align: -1 left of x, 0 centred on x, 1 right of x. Returns the right edge. */
 float text (juce::Graphics& g, float x, float y, const juce::String& t, juce::Colour c, float size, W w, int align = -1, float tracking = 0.0f);

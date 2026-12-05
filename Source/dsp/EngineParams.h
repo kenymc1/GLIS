@@ -3,6 +3,7 @@
 #include <array>
 #include <cmath>
 #include "../ParamDefs.h"
+#include "LaneNodes.h"
 
 namespace glis
 {
@@ -29,7 +30,8 @@ struct EngineParams
 
     float lowKeepHz = 0.0f, duck = 0.0f, tone = 0.0f, mix = 1.0f, inGainDb = 0.0f, outGainDb = 0.0f;
 
-    std::array<float, kNumPoints> lane {};   // 0..1 heights (see laneToSpeed)
+    std::array<float, kNumPoints> lane {};   // 0..1 heights (see laneToSpeed), played when there are no nodes
+    LaneNodes nodes;                         // the lane's nodes (0.4): when there are any, they play instead
     std::array<int, kNumSteps> chop {};
 
     EngineParams() { lane.fill (kLaneNormal); }
@@ -84,5 +86,11 @@ inline float laneSpeedAt (const std::array<float, kNumPoints>& lane, bool glide,
     const float s1 = laneToSpeed (lane[(size_t) ((i + 1) % kNumPoints)]);
     const float f = (float) (x - i);
     return s0 + (s1 - s0) * f;
+}
+
+/** The lane's speed at a point in the pattern: its nodes, or the 32 points of a set made before 0.4. */
+inline float laneSpeedAt (const EngineParams& p, double phase) noexcept
+{
+    return p.nodes.n > 0 ? nodeSpeedAt (p.nodes, p.glide, phase) : laneSpeedAt (p.lane, p.glide, phase);
 }
 } // namespace glis

@@ -311,7 +311,7 @@ void Engine::process (juce::AudioBuffer<float>& buffer, const EngineParams& p, c
                 subIndex = si;
             }
         }
-        float laneTarget = 1.0f + p.speedDepth * (laneSpeedAt (p.lane, p.glide, phase) - 1.0f);
+        float laneTarget = 1.0f + p.speedDepth * (laneSpeedAt (p, phase) - 1.0f);
         laneTarget = std::clamp (laneTarget, -3.0f, 3.0f);
         const float bendTarget = laneTarget;
         if (stepChop == chopSkip) laneTarget = 2.0f;

@@ -544,6 +544,104 @@ int main()
         CHECK (activeBlocks >= expect - 1 && activeBlocks <= expect + 2, "a tap inside one block plays a whole 1/16 (%d blocks, a 1/16 is about %d)", activeBlocks, expect);
     }
 
+    std::printf ("NODES (0.4)\n");
+    {
+        // a set from before 0.4 turned into nodes plays exactly the same, on GLIDE and on STEP
+        std::mt19937 rng (7);
+        std::uniform_real_distribution<float> h (0.0f, 1.0f);
+        float worstGlide = 0.0f, worstStep = 0.0f;
+        int most = 0;
+        for (int trial = 0; trial < 50; ++trial)
+        {
+            std::array<float, kNumPoints> pts {};
+            for (auto& x : pts) x = (trial % 3 == 0) ? std::round (h (rng) * 4.0f) / 4.0f : h (rng);
+            for (bool glide : { true, false })
+            {
+                const auto L = nodesFromPoints (pts, glide, 0.0f);
+                most = std::max (most, L.n);
+                for (int k = 0; k < 2000; ++k)
+                {
+                    const double ph = (k + 0.37) / 2000.0;
+                    const float d = std::abs (nodeSpeedAt (L, glide, ph) - laneSpeedAt (pts, glide, ph));
+                    (glide ? worstGlide : worstStep) = std::max (glide ? worstGlide : worstStep, d);
+                }
+            }
+        }
+        CHECK (worstGlide < 1.0e-4f && worstStep < 1.0e-6f, "old 32-point lanes become nodes that play exactly the same (glide %.6f, step %.7f)", worstGlide, worstStep);
+        CHECK (most <= kNumPoints, "never more nodes than points (%d)", most);
+
+        // a flat lane is one node
+        std::array<float, kNumPoints> flatPts {}; flatPts.fill (kLaneNormal);
+        CHECK (nodesFromPoints (flatPts, true, 0.0f).n == 1, "a flat lane is a single node");
+
+        // two nodes: 1x at the start, STOP half way. The second runs back into the first across the loop.
+        LaneNodes L;
+        L.add (0.0f, speedToLane (1.0f)); L.add (0.5f, speedToLane (0.0f));
+        CHECK (std::abs (nodeSpeedAt (L, true, 0.25) - 0.5f) < 1.0e-4f && std::abs (nodeSpeedAt (L, true, 0.75) - 0.5f) < 1.0e-4f,
+               "a straight line slides evenly, and the last node slides back into the first (%.3f, %.3f)", nodeSpeedAt (L, true, 0.25), nodeSpeedAt (L, true, 0.75));
+        CHECK (std::abs (nodeSpeedAt (L, false, 0.25) - 1.0f) < 1.0e-6f && std::abs (nodeSpeedAt (L, false, 0.75)) < 1.0e-6f, "on STEP each node holds until the next");
+        L.b[0] = 1.0f;
+        const float bentUp = nodeSpeedAt (L, true, 0.25);
+        L.b[0] = -1.0f;
+        const float bentDown = nodeSpeedAt (L, true, 0.25);
+        CHECK (bentUp > 0.9f && bentDown < 0.1f, "BEND bends the slide: gentle start one way (%.3f), fast start the other (%.3f)", bentUp, bentDown);
+
+        // a single node anywhere plays its speed the whole way round
+        LaneNodes one; one.add (0.6f, speedToLane (-1.0f));
+        CHECK (std::abs (nodeSpeedAt (one, true, 0.1) + 1.0f) < 1.0e-6f && std::abs (nodeSpeedAt (one, false, 0.9) + 1.0f) < 1.0e-6f, "one node plays its speed all the way round");
+
+        // FLIP plays the lane back to front
+        float worstFlip = 0.0f;
+        for (int trial = 0; trial < 30; ++trial)
+        {
+            LaneNodes r;
+            const int n = 2 + (int) (rng() % 10u);
+            for (int i = 0; i < n; ++i) r.add (h (rng), h (rng), h (rng) * 2.0f - 1.0f);
+            r.tidy();
+            for (bool glide : { true, false })
+            {
+                const auto f = flipNodes (r, glide);
+                for (int k = 1; k < 500; ++k)
+                {
+                    const double ph = (k + 0.5) / 501.0;
+                    bool nearNode = false;
+                    for (int i = 0; i < r.n; ++i) nearNode |= std::abs (ph - (double) r.t[(size_t) i]) < 2.0e-3;
+                    if (! glide && nearNode) continue;   // a step lands on the other side of the line
+                    worstFlip = std::max (worstFlip, std::abs (nodeSpeedAt (f, glide, 1.0 - ph) - nodeSpeedAt (r, glide, ph)));
+                }
+            }
+        }
+        CHECK (worstFlip < 2.0e-3f, "FLIP plays the lane back to front, bends and all (off by %.5f at most)", worstFlip);
+
+        // every shape becomes a handful of nodes that stays close to the curve
+        float worstShape = 0.0f; int shapeNodes = 0;
+        for (const auto& sh : shapes())
+        {
+            const auto speeds = sh.make();
+            const auto S = nodesFromSpeeds (speeds, true, 0.03f);
+            shapeNodes = std::max (shapeNodes, S.n);
+            for (int i = 0; i < kNumPoints; ++i)
+                worstShape = std::max (worstShape, std::abs (nodeSpeedAt (S, true, (double) i / kNumPoints) - std::clamp (speeds[(size_t) i], -1.0f, 2.0f)));
+        }
+        CHECK (worstShape < 0.031f, "the SHAPES turn into nodes that keep their curve (off by %.3f at most, %d nodes at most)", worstShape, shapeNodes);
+
+        // tidy keeps nodes in order and never two on one spot
+        LaneNodes messy;
+        messy.add (0.7f, 0.5f); messy.add (0.2f, 0.9f); messy.add (0.2f, 0.1f); messy.add (1.3f, 0.4f); messy.add (std::nanf (""), 2.0f);
+        messy.tidy();
+        bool ordered = true;
+        for (int i = 1; i < messy.n; ++i) ordered &= messy.t[(size_t) i] > messy.t[(size_t) i - 1];
+        CHECK (ordered && messy.n == 4, "nodes are kept in order inside the pattern, none doubled up (%d)", messy.n);
+
+        // the engine plays the nodes
+        auto p = cleanParams();
+        p.nodes.clear(); p.nodes.add (0.0f, speedToLane (0.5f));
+        Engine e;
+        float heard = 0.0f;
+        run (e, p, 1.0, sine (300.0f), [&] (int b, EngineParams&, Transport&, MoveEvents&) { if (b == 40) heard = e.speedNow.load(); });
+        CHECK (std::abs (heard - 0.5f) < 0.02f, "a lane with one ½ node plays at half speed (%.3fx)", heard);
+    }
+
     std::printf ("MODES\n");
     {
         EngineParams a = cleanParams(), b = cleanParams();
