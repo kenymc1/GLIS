@@ -1,6 +1,7 @@
 #pragma once
 // GLIS - everything the engine needs for one block, read from the parameters once per block.
 #include <array>
+#include <cstdint>
 #include <cmath>
 #include "../ParamDefs.h"
 #include "LaneNodes.h"
@@ -12,6 +13,7 @@ struct EngineParams
     float speedDepth = 1.0f;                 // 0..2
     float sizeMs = 90.0f, smooth = 0.7f, scatter = 0.0f, pitchSt = 0.0f, regrab = 0.0f, width = 1.0f;
     int pattern = 1;
+    int bars = 0;                            // the LENGTH in bars (1, 2, 4, 8 or 16); 0 follows pattern
     int grid = 0;                            // 0 AUTO (32 steps across the pattern), 1 = 1/4, 2 = 1/8, 3 = 1/16
     bool catchUp = false;                    // after a bend or a chop, drop back in time with the song
     bool glide = true, keepKey = false;
@@ -32,7 +34,18 @@ struct EngineParams
 
     std::array<float, kNumPoints> lane {};   // 0..1 heights (see laneToSpeed), played when there are no nodes
     LaneNodes nodes;                         // the lane's nodes (0.4): when there are any, they play instead
-    std::array<int, kNumSteps> chop {};
+    std::array<int, kMaxSteps> chop {};
+    int chopLen = kNumSteps;                 // 32, or 64 once the steps past 32 are used (0.5)
+
+    // ---- 0.5
+    std::array<LaneNodes, kNumFxLanes> fx;   // FAST, SLOW, STOP, REVERSE: heights 0 (no effect) to 1 (all of it)
+    std::array<std::array<uint16_t, kPadRowWords>, kNumMoves> padRows {};   // 1/8 steps that fire each pad
+    std::array<bool, kNumMoves> padRowOn {};
+    std::array<int, 5> hold {};              // HOLD choice for the first five pads (0 = AUTO)
+    int glMode = 0;                          // 0 CLASSIC, 1 JUMP, 2 SWEEP UP, 3 SWEEP DOWN
+    float glChaos = 0.7f, glRange = 1.0f, glAccel = 0.4f, glSpread = 0.6f, glLo = 80.0f, glHi = 8000.0f;
+    int glRate = 1, glSeed = 27;
+    bool glLock = false;
 
     EngineParams() { lane.fill (kLaneNormal); }
 };
@@ -89,8 +102,38 @@ inline float laneSpeedAt (const std::array<float, kNumPoints>& lane, bool glide,
 }
 
 /** The lane's speed at a point in the pattern: its nodes, or the 32 points of a set made before 0.4. */
-inline float laneSpeedAt (const EngineParams& p, double phase) noexcept
+inline float baseSpeedAt (const EngineParams& p, double phase) noexcept
 {
     return p.nodes.n > 0 ? nodeSpeedAt (p.nodes, p.glide, phase) : laneSpeedAt (p.lane, p.glide, phase);
+}
+
+/** What one of the 0.5 lanes does to the speed at height u (0 = nothing, 1 = all of it):
+    FAST up to 2x, SLOW down to a quarter, STOP down to a standstill, REVERSE all the way to backwards. */
+inline float fxFactor (int lane, float u) noexcept
+{
+    u = std::clamp (u, 0.0f, 1.0f);
+    switch (lane)
+    {
+        case 0:  return 1.0f + u;
+        case 1:  return 1.0f - 0.75f * u;
+        case 2:  return 1.0f - u;
+        default: return 1.0f - 2.0f * u;
+    }
+}
+
+/** The lane's speed at a point in the pattern, with the FAST, SLOW, STOP and REVERSE lanes on top. */
+inline float laneSpeedAt (const EngineParams& p, double phase) noexcept
+{
+    float s = baseSpeedAt (p, phase);
+    for (int k = 0; k < kNumFxLanes; ++k)
+        if (p.fx[(size_t) k].n > 0) s *= fxFactor (k, nodeValueAt (p.fx[(size_t) k], p.glide, phase));
+    return s;
+}
+
+/** Whether pad m's step row fires on 1/8 step i. */
+inline bool padRowHit (const EngineParams& p, int m, int i) noexcept
+{
+    if (m < 0 || m >= kNumMoves || i < 0 || i >= kPadRowSteps || ! p.padRowOn[(size_t) m]) return false;
+    return ((p.padRows[(size_t) m][(size_t) (i >> 4)] >> (i & 15)) & 1) != 0;
 }
 } // namespace glis

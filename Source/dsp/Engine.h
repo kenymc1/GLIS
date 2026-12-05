@@ -67,7 +67,20 @@ private:
     inline float readBuf (int ch, double absPos) const noexcept;
     void spawnGrain (float rate, float sizeSamples, float taper, float scatter, int startAge, bool fadeIn);
     void jump (float rate, float sizeSamples, float taper, float scatter);
-    void startMove (int m, double ppq, double quant);
+    void startMove (int m, double ppq, double quant, const EngineParams& p);
+
+    /** The new GLITCH (0.5): slices that repeat, jump in pitch and filter frequency and fly across the stereo
+        field, all from a seed so LOCK can play the same glitch again. */
+    struct GlitchRun
+    {
+        bool on = false, first = true;
+        double startQ = 0.0, lenQ = 1.0, nextQ = 0.0, sliceQ = 0.125;
+        FastRandom rng;
+        float pitch = 1.0f, freq = 1000.0f, pan = 0.0f;
+    };
+    void startGlitch (GlitchRun& g, const EngineParams& p, double ppq, double lenQ);
+    /** Moves a glitch on to ppq. Returns true when a new slice starts; repeatQ is how far to jump back (0 for none). */
+    bool tickGlitch (GlitchRun& g, const EngineParams& p, double ppq, double& repeatQ);
 
     double sr = 44100.0;
     std::vector<float> buf[2];
@@ -113,6 +126,14 @@ private:
     float brakeFrom = 1.0f;
     juce::int64 repeatIndex = -1, moveGlitchIndex = -1;
     float moveGlitchPitch = 1.0f;
+
+    // 0.5: pad rows, HOLD and the new glitch
+    std::array<double, kNumMoves> minUntil {};
+    double brakeQ = 1.0, barQNow = 4.0;
+    GlitchRun padGlitch, stepGlitch;
+    Svf glFilter;
+    float glAmt = 0.0f, glPanSm = 0.0f;
+    bool glFilterOn = false;
 
     // colour and master
     double wowPhase = 0.0, flutterPhase = 0.0;

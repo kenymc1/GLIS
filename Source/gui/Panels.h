@@ -7,6 +7,8 @@ namespace glis::ui
 {
 /** A small badge with a number, for the CONTROLLER knobs. */
 void numberBadge (juce::Graphics& g, juce::Rectangle<float> r, int n, bool blue, bool on = true);
+/** The same badge in its own colour (the FX row). */
+void numberBadge (juce::Graphics& g, juce::Rectangle<float> r, int n, juce::Colour c);
 
 /** MODES: one click sets up a kind of sound, and four macro knobs play it. */
 class ModesPanel final : public juce::Component
@@ -42,40 +44,84 @@ private:
     LockButton lock;
 };
 
-/** One hold pad. */
-class MovePad final : public juce::Component, public juce::SettableTooltipClient, public Learnable
+/** One PERFORM pad: hold it (or play its key) and its move plays over the pattern, landing on the beat.
+    Each pad has its own HOLD length and a ••• menu; GLITCH also has a dice and its own settings card. */
+class PerformPad final : public juce::Component, public juce::SettableTooltipClient, public Learnable
 {
 public:
-    MovePad (GlisAudioProcessor& p, int move);
+    PerformPad (GlisAudioProcessor& p, int move);
     void paint (juce::Graphics&) override;
+    void resized() override;
     void mouseDown (const juce::MouseEvent&) override;
     void mouseUp (const juce::MouseEvent&) override;
-    void update (int key);
+    void update (int key, bool simple);
+    std::function<void()> onSettings, onShowRow;
+    juce::Rectangle<int> settingsArea() const { return dots.getBounds(); }
 private:
+    struct Dots final : public juce::Button
+    {
+        Dots (juce::Colour c, bool dice) : juce::Button ("..."), colour (c), isDice (dice) {}
+        void paintButton (juce::Graphics&, bool over, bool down) override;
+        juce::Colour colour;
+        bool isDice;
+    };
     GlisAudioProcessor& proc;
     const int move;
-    bool down = false, lit = false, waiting = false, held = false;
+    ChoiceBox hold;
+    Dots dots, dice;
+    bool down = false, lit = false, waiting = false, held = false, simple = false;
     int key = 48;
     float pulse = 0.0f;
+    void menu();
 };
 
-/** MOVES: six pads, QUANTISE and LATCH. */
-class MovesPanel final : public juce::Component
+/** GLITCH's own settings, in a card that pops out of its pad. */
+class GlitchCard final : public juce::Component
 {
 public:
-    explicit MovesPanel (GlisAudioProcessor& p);
+    explicit GlitchCard (GlisAudioProcessor& p);
+    ~GlitchCard() override;
+    void paint (juce::Graphics&) override;
+    void resized() override;
+    void mouseDown (const juce::MouseEvent&) override;
+    void mouseDrag (const juce::MouseEvent&) override;
+    void mouseUp (const juce::MouseEvent&) override;
+private:
+    struct Ticker final : public juce::Timer { std::function<void()> f; void timerCallback() override { if (f) f(); } } ticker;
+    float freqToX (float hz) const;
+    float xToFreq (float x) const;
+    juce::Rectangle<float> barArea() const { return { 104.0f, 164.0f, (float) getWidth() - 128.0f, 8.0f }; }
+    GlisAudioProcessor& proc;
+    ChoiceChips mode;
+    juce::TextButton dice { "NEW" };
+    ParamToggle lock;
+    Knob chaos, range, rate, accel, spread;
+    int dragThumb = -1, seedShown = -1;
+    float loShown = 0.0f, hiShown = 0.0f;
+};
+
+/** PERFORM: six pads, LATCH, QUANT, and the pad keys. */
+class PerformPanel final : public juce::Component
+{
+public:
+    explicit PerformPanel (GlisAudioProcessor& p);
     void paint (juce::Graphics&) override;
     void resized() override;
     void update();
+    void setSimple (bool s) { if (s != simple) { simple = s; resized(); repaint(); } }
+    std::function<void (int pad)> onShowRow;
+    /** Opens the GLITCH card (also for the tests). */
+    void openGlitchCard();
 private:
     GlisAudioProcessor& proc;
-    juce::OwnedArray<MovePad> pads;
-    ChoiceChips quantise;
+    juce::OwnedArray<PerformPad> pads;
     ParamToggle latch;
+    ChoiceBox quant;
+    juce::TextButton keys;
     juce::String shownKeys, lastNoteText;
     int hitsSeen = 0;
     float midiGlow = 0.0f;
-    bool keyLearn = false;
+    bool keyLearn = false, simple = false;
 };
 
 /** A pill switch bound to an on/off parameter. */
@@ -156,18 +202,44 @@ private:
     WetDryView view;
 };
 
-/** CONTROLLER: the eight controls a keyboard's knobs land on first, and MIDI LEARN. */
-class ControllerPanel final : public juce::Component
+/** FX: the eight controls a keyboard's first eight knobs land on, each with its number and colour, and MIDI LEARN. */
+class FxPanel final : public juce::Component
 {
 public:
-    explicit ControllerPanel (GlisAudioProcessor& p);
+    explicit FxPanel (GlisAudioProcessor& p);
     void paint (juce::Graphics&) override;
     void resized() override;
     void update();
+    static juce::Colour colourFor (int i);
     juce::TextButton learn { "MIDI LEARN" };
 private:
     GlisAudioProcessor& proc;
     juce::OwnedArray<Knob> knobs;
-    juce::String footer;
+    juce::StringArray shown;
+};
+
+/** SIMPLE's five big knobs: BEND, CHOP, TAPE, DIRT and SPACE, each moving several things at once. */
+class BigKnobsPanel final : public juce::Component
+{
+public:
+    explicit BigKnobsPanel (GlisAudioProcessor& p);
+    void paint (juce::Graphics&) override;
+    void resized() override;
+    void update();
+    static juce::Colour colourFor (int i);
+private:
+    GlisAudioProcessor& proc;
+    juce::OwnedArray<Knob> knobs;
+};
+
+/** SIMPLE's MASTER: MIX and LOW KEEP. */
+class SimpleMasterPanel final : public juce::Component
+{
+public:
+    explicit SimpleMasterPanel (GlisAudioProcessor& p);
+    void paint (juce::Graphics&) override;
+    void resized() override;
+private:
+    Knob mix, lowKeep;
 };
 } // namespace glis::ui

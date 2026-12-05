@@ -1,5 +1,5 @@
 // GLIS - loads the built GLIS.vst3 the way a DAW does and plays audio through it.
-// Usage: GlisHostTest /path/to/GLIS.vst3
+// Usage: GlisHostTest /path/to/GLIS.vst3 [/path/to/an older GLIS.vst3, to check sets made with it sound the same]
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <juce_gui_basics/juce_gui_basics.h>
@@ -189,7 +189,7 @@ int main (int argc, char** argv)
         {
             int automatable = 0;
             for (auto* p : params) if (p->isAutomatable()) ++automatable;
-            CHECK (automatable >= 90 && automatable < 140, "%d GLIS parameters can be automated", automatable);
+            CHECK (automatable >= 90 && automatable < 200, "%d GLIS parameters can be automated", automatable);
             // 0.4: the lane's nodes are saved with the set but aren't offered for automation
             auto* nodeCount = find (*inst, "Lane Nodes");
             CHECK (nodeCount != nullptr && find (*inst, "Node 64 Bend") != nullptr && ! nodeCount->isAutomatable() && ! find (*inst, "Node 1 Speed")->isAutomatable(),
@@ -203,7 +203,7 @@ int main (int argc, char** argv)
                    "every lane point, chop step and move can be automated");
             juce::String firstEight;
             for (int i = 0; i < 8 && i < params.size(); ++i) firstEight << params[i]->getName (16) << (i < 7 ? ", " : "");
-            CHECK (firstEight == "Speed, Size, Smooth, Scatter, Pitch, Tape, Filter, Mix", "the first eight parameters are the controller bank (%s)", firstEight.toRawUTF8());
+            CHECK (firstEight == "Speed, Size, Scatter, Pitch, Tape, Filter, Crush, Echo", "the first eight parameters are the FX row (%s)", firstEight.toRawUTF8());
 
             // 0.3: a fresh GLIS starts on the 1/16 grid with CATCH UP on
             auto* grid = find (*inst, "Grid");
@@ -401,7 +401,7 @@ int main (int argc, char** argv)
             // editor opens, resizes and closes while audio runs
             inst->prepareToPlay (sr, 512);
             std::unique_ptr<juce::AudioProcessorEditor> ed (inst->createEditorIfNeeded());
-            CHECK (ed != nullptr && std::abs (ed->getWidth() - 1000) <= 2 && std::abs (ed->getHeight() - 890) <= 2, "editor opens at 1000 x 890 (%d x %d)",
+            CHECK (ed != nullptr && std::abs (ed->getWidth() - 1000) <= 2 && std::abs (ed->getHeight() - 944) <= 2, "editor opens at 1000 x 944 (%d x %d)",
                    ed ? ed->getWidth() : 0, ed ? ed->getHeight() : 0);
             if (ed)
             {
@@ -413,9 +413,9 @@ int main (int argc, char** argv)
                     if (k == 80) m.addEvent (juce::MidiMessage::noteOff (1, 48), 0);
                     if (k % 4 == 0) pump (10);
                 });
-                ed->setSize (700, 623); pump (200);
-                CHECK (std::abs (ed->getHeight() - 623) <= 3, "editor scales down and keeps its shape (%d x %d)", ed->getWidth(), ed->getHeight());
-                ed->setSize (1500, 1335); pump (200);
+                ed->setSize (700, 661); pump (200);
+                CHECK (std::abs (ed->getHeight() - 661) <= 3, "editor scales down and keeps its shape (%d x %d)", ed->getWidth(), ed->getHeight());
+                ed->setSize (1500, 1416); pump (200);
                 inst->setPlayHead (nullptr);
                 ed.reset();
             }
@@ -424,6 +424,83 @@ int main (int argc, char** argv)
         inst.reset();
         pump (50);
     }
+    // sets and presets made with an older GLIS: its saved state, opened in this GLIS, plays sample for sample the same
+    if (argc > 2)
+    {
+        juce::OwnedArray<juce::PluginDescription> oldTypes;
+        vst3.findAllTypesForFile (oldTypes, juce::File::getCurrentWorkingDirectory().getChildFile (argv[2]).getFullPathName());
+        CHECK (oldTypes.size() == 1, "older GLIS scanned (%d found)", oldTypes.size());
+        if (oldTypes.size() == 1)
+        {
+            const double sr = 48000.0;
+            juce::String err;
+            auto older = fm.createPluginInstance (*oldTypes[0], sr, 512, err);
+            auto newer = fm.createPluginInstance (*types[0], sr, 512, err);
+            if (older != nullptr && newer != nullptr)
+            {
+                std::printf ("  comparing with %s %s\n", oldTypes[0]->name.toRawUTF8(), oldTypes[0]->version.toRawUTF8());
+                auto render = [&] (juce::AudioPluginInstance& inst, bool pads)
+                {
+                    inst.prepareToPlay (sr, 512);
+                    Head head; inst.setPlayHead (&head);
+                    std::vector<float> out;
+                    juce::AudioBuffer<float> buf (bufferChannels (inst), 512);
+                    juce::MidiBuffer midi;
+                    for (int k = 0; k < (int) (sr * 6.0) / 512; ++k)
+                    {
+                        midi.clear();
+                        if (pads)
+                        {
+                            // tap and hold every pad in turn, GLITCH (F2) last
+                            static const int on[] = { 40, 80, 120, 160, 200, 240 }, len[] = { 30, 3, 25, 18, 1, 30 };
+                            for (int m = 0; m < 6; ++m)
+                            {
+                                if (k == on[m]) midi.addEvent (juce::MidiMessage::noteOn (1, 48 + m, (juce::uint8) 100), 100);
+                                if (k == on[m] + len[m]) midi.addEvent (juce::MidiMessage::noteOff (1, 48 + m), 300);
+                            }
+                        }
+                        fillInput (buf, mainChannels (inst), sr, (long long) k * 512, true);
+                        inst.processBlock (buf, midi);
+                        for (int i = 0; i < 512; ++i) { out.push_back (buf.getSample (0, i)); out.push_back (buf.getSample (std::min (1, buf.getNumChannels() - 1), i)); }
+                        head.ppq += 512 / sr * (head.bpm / 60.0);
+                    }
+                    inst.setPlayHead (nullptr);
+                    inst.releaseResources();
+                    return out;
+                };
+                int same = 0, total = 0; juce::String diff;
+                float worst = 0.0f;
+                for (const auto& fp : glis::factoryPresets())
+                {
+                    for (bool pads : { false, true })
+                    {
+                        ++total;
+                        applyState (*older, fp.values);
+                        juce::MemoryBlock saved; older->getStateInformation (saved);
+                        newer->setStateInformation (saved.getData(), (int) saved.getSize());
+                        pump (20);
+                        const auto a = render (*older, pads), b = render (*newer, pads);
+                        float d = 0.0f;
+                        for (size_t i = 0; i < std::min (a.size(), b.size()); ++i) d = std::max (d, std::abs (a[i] - b[i]));
+                        worst = std::max (worst, d);
+                        if (a.size() == b.size() && d == 0.0f) ++same; else if (diff.length() < 300) diff << fp.name << (pads ? " +pads" : "") << " (" << d << ") ";
+                    }
+                }
+                // and the check can see a change: the new glitch (JUMP) against the old one
+                {
+                    applyState (*older, {});
+                    applyState (*newer, { { "gl_mode", 1.0f } });
+                    const auto a = render (*older, true), b = render (*newer, true);
+                    float d = 0.0f;
+                    for (size_t i = 0; i < std::min (a.size(), b.size()); ++i) d = std::max (d, std::abs (a[i] - b[i]));
+                    CHECK (d > 0.01f, "the new JUMP glitch sounds different from the old one, so this comparison can hear a change (%.3f)", d);
+                }
+                CHECK (same == total, "%d of %d older sets (every factory preset, with and without the pads) play sample for sample the same, worst %.6f %s",
+                       same, total, worst, diff.toRawUTF8());
+            }
+        }
+    }
+
     std::printf ("\n%d checks, %d failed\n", checks, failures);
     return failures == 0 ? 0 : 1;
 }

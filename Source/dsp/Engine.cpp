@@ -43,6 +43,7 @@ void Engine::reset()
     stepChop = 0; subIndex = -1; glitchPitch = 1.0f;
     keyHeld.fill (false); latched.fill (false); active.fill (false); waiting.fill (false); lastRequest.fill (false);
     repeatIndex = moveGlitchIndex = -1; moveGlitchPitch = 1.0f;
+    minUntil.fill (-1.0e18); padGlitch = {}; stepGlitch = {}; glFilter.reset(); glAmt = glPanSm = 0.0f;
     wowPhase = flutterPhase = 0.0;
     warmLp.reset(); toneLp.reset(); filter.reset(); filter.set (sr, 18000.0, 0.8); filterHz = 18000.0f;
     crushHold[0] = crushHold[1] = 0.0f; crushCounter = 0;
@@ -111,13 +112,59 @@ void Engine::jump (float rate, float sizeSamples, float taper, float scatter)
     spawnCounter = 0.0f;
 }
 
-void Engine::startMove (int m, double ppq, double quant)
+void Engine::startMove (int m, double ppq, double quant, const EngineParams& p)
 {
     active[(size_t) m] = true;
     waiting[(size_t) m] = false;
-    if (m == 1) { brakeStartPpq = ppq; brakeFrom = moveSm; }
-    if (m == 3) { repeatQ = quant > 0.0 ? quant : 0.5; repeatIndex = -1; }
-    if (m == 5) moveGlitchIndex = -1;
+    const double hq = m < 5 ? holdQ (p.hold[(size_t) m], barQNow) : 0.0;
+    // HOLD: one tap plays at least this long
+    if (hq > 0.0) minUntil[(size_t) m] = ppq + hq;
+    if (m == 1) { brakeStartPpq = ppq; brakeFrom = moveSm; brakeQ = hq > 0.0 ? hq : 1.0; }
+    if (m == 3) { repeatQ = hq > 0.0 ? hq : (quant > 0.0 ? quant : 0.5); repeatIndex = -1; }
+    if (m == 5) { moveGlitchIndex = -1; if (p.glMode > 0) startGlitch (padGlitch, p, ppq, barQNow); }
+}
+
+void Engine::startGlitch (GlitchRun& g, const EngineParams& p, double ppq, double lenQ)
+{
+    g.on = true;
+    g.first = true;
+    g.startQ = ppq;
+    g.nextQ = ppq;
+    g.lenQ = std::max (1.0e-3, lenQ);
+    // LOCK plays the seed's own glitch every time; otherwise every glitch rolls new dice
+    uint32_t seed = p.glLock ? (uint32_t) std::max (1, p.glSeed) * 2654435761u : (uint32_t) (rng.nextUnipolar() * 4294967000.0f) | 1u;
+    if (seed == 0) seed = 0x9e3779b9u;
+    g.rng.state = seed;
+    for (int k = 0; k < 4; ++k) g.rng.nextBipolar();
+}
+
+bool Engine::tickGlitch (GlitchRun& g, const EngineParams& p, double ppq, double& repeatOut)
+{
+    repeatOut = 0.0;
+    if (! g.on || ppq < g.nextQ - 1.0e-9) return false;
+    const float prog = (float) std::clamp ((ppq - g.startQ) / g.lenQ, 0.0, 1.0);
+    double slice = glitchRateQ (p.glRate) * std::exp2 (-2.0 * (double) std::clamp (p.glAccel, -1.0f, 1.0f) * prog);
+    slice = std::clamp (slice, 0.03125, 1.0);
+    const float chaos = clamp01 (p.glChaos);
+    auto& r = g.rng;
+    if (! g.first && r.nextUnipolar() < chaos * 0.85f) repeatOut = g.sliceQ;   // play the last slice again
+    const float range = std::clamp (p.glRange, 0.0f, 2.0f) * 12.0f;
+    float semis = 0.0f;
+    if (p.glMode == 1) semis = r.nextUnipolar() < chaos ? std::round (r.nextBipolar() * range) : 0.0f;
+    else if (p.glMode == 2) semis = range * (2.0f * prog - 1.0f) + chaos * 2.0f * r.nextBipolar();
+    else semis = range * (1.0f - 2.0f * prog) + chaos * 2.0f * r.nextBipolar();
+    g.pitch = std::exp2 (std::clamp (semis, -24.0f, 24.0f) / 12.0f);
+    const float lo = std::clamp (std::min (p.glLo, p.glHi), 20.0f, 20000.0f), hi = std::clamp (std::max (p.glLo, p.glHi), 20.0f, 20000.0f);
+    float where = r.nextUnipolar();
+    if (p.glMode == 2) where = clamp01 (prog + 0.08f * r.nextBipolar());
+    else if (p.glMode == 3) where = clamp01 (1.0f - prog + 0.08f * r.nextBipolar());
+    g.freq = lo * std::pow (hi / lo, where);
+    g.pan = std::clamp (p.glSpread, 0.0f, 1.0f) * r.nextBipolar();
+    g.sliceQ = slice;
+    g.first = false;
+    g.nextQ += slice;
+    if (g.nextQ <= ppq) g.nextQ = ppq + slice;
+    return true;
 }
 
 void Engine::process (juce::AudioBuffer<float>& buffer, const EngineParams& p, const Transport& t, const MoveEvents& moveEvents)
@@ -157,14 +204,18 @@ void Engine::process (juce::AudioBuffer<float>& buffer, const EngineParams& p, c
         lag = laneLag = bendLag = 0.0;
         lastStep = -1;
         lastStepIdx = -1;
-        tapPending.fill (false); tapUntil.fill (-1.0e18);
+        tapPending.fill (false); tapUntil.fill (-1.0e18); minUntil.fill (-1.0e18);
     }
 
-    const double patternQ = patternBars (p.pattern) * barQ;
+    const int barsLen = p.bars > 0 ? p.bars : patternBars (p.pattern);
+    const double patternQ = barsLen * barQ;
+    barQNow = barQ;
+    const bool newGlitch = p.glMode > 0;
+    glFilterOn = newGlitch && (std::min (p.glLo, p.glHi) > 21.0f || std::max (p.glLo, p.glHi) < 19500.0f);
 
     // where patterns begin, for the drag-out recorder. After a jump, a block that starts right on a pattern line counts as a start.
     patternStartAt = -1;
-    barsNow = patternBars (p.pattern);
+    barsNow = barsLen;
     const bool moved = jumped || std::abs (patternQ - lastPatternQ) > 1.0e-9;
     clockJumped = moved;
     if (moved && ! firstBlock && std::abs (patternQ - lastPatternQ) <= 1.0e-9)
@@ -245,23 +296,26 @@ void Engine::process (juce::AudioBuffer<float>& buffer, const EngineParams& p, c
             else if (! p.latch) keyHeld[m] = false;
         }
         bool anyMove = false;
+        // pad rows: each row's lit 1/8 steps press its pad, right on the step
+        const auto rowStep = (int) std::floor (wrap01 (ppq / patternQ) * patternQ / 0.5 + 1.0e-9);
         for (int m = 0; m < kNumMoves; ++m)
         {
             const auto mm = (size_t) m;
+            const bool seq = padRowHit (p, m, rowStep);
             const bool raw = keyHeld[mm] || latched[mm] || p.movePressed[mm];
             // a quick tap let go before its QUANTISE line still plays, for one QUANTISE length
-            if (raw) tapPending[mm] = false;
+            if (raw || seq) tapPending[mm] = false;
             else if (lastRaw[mm] && waiting[mm] && ! active[mm]) tapPending[mm] = true;
-            lastRaw[mm] = raw;
-            const bool req = raw || tapPending[mm] || ppq < tapUntil[mm];
+            lastRaw[mm] = raw || seq;
+            const bool req = raw || seq || tapPending[mm] || ppq < tapUntil[mm] || (active[mm] && ppq < minUntil[mm]);
             if (! req) { active[mm] = waiting[mm] = false; }
             else if (! lastRequest[mm] && ! active[mm])
             {
-                if (quant <= 0.0) startMove (m, ppq, quant);
+                if (quant <= 0.0 || seq) startMove (m, ppq, quant, p);
                 else { waiting[mm] = true; waitIndex[mm] = (juce::int64) std::floor (ppq / quant + 1.0e-9); }
             }
-            if (waiting[mm] && quant > 0.0 && (juce::int64) std::floor (ppq / quant + 1.0e-9) != waitIndex[mm]) startMove (m, ppq, quant);
-            if (waiting[mm] && quant <= 0.0) startMove (m, ppq, quant);
+            if (waiting[mm] && (seq || quant <= 0.0)) startMove (m, ppq, quant, p);
+            if (waiting[mm] && quant > 0.0 && (juce::int64) std::floor (ppq / quant + 1.0e-9) != waitIndex[mm]) startMove (m, ppq, quant, p);
             if (tapPending[mm] && active[mm]) { tapPending[mm] = false; tapUntil[mm] = ppq + std::max (quant, 0.25); }
             lastRequest[mm] = req;
             anyMove = anyMove || active[mm];
@@ -281,7 +335,7 @@ void Engine::process (juce::AudioBuffer<float>& buffer, const EngineParams& p, c
         const auto lanePIdx = (juce::int64) std::floor (ppq / patternQ);
         const auto stepIdx = autoGrid ? (juce::int64) std::clamp ((int) (phase * kNumSteps), 0, kNumSteps - 1)
                                       : std::max<juce::int64> (0, (juce::int64) std::floor (phase * patternQ / stepQ + 1.0e-9));
-        const int step = (int) (stepIdx % kNumSteps);
+        const int step = (int) (stepIdx % std::clamp (p.chopLen, 1, kMaxSteps));
         bool laneJump = false;
         if (lastStep < 0 || stepIdx != lastStepIdx || (! autoGrid && lanePIdx != lanePatternIdx))
         {
@@ -296,12 +350,19 @@ void Engine::process (juce::AudioBuffer<float>& buffer, const EngineParams& p, c
             // CATCH UP: a chop is a moment. Once a step with no chop comes, the lane plays where it would have without it.
             if (p.catchUp && ! restart && stepChop == chopNone && std::abs (laneLag - bendLag) > 0.5) { laneLag = bendLag; laneJump = true; }
             if (stepChop == chopRepeat) { laneLag += stepLen; laneJump = true; }
+            if (stepChop == chopGlitch && newGlitch) startGlitch (stepGlitch, p, ppq, stepQ);
+            else stepGlitch.on = false;
             subIndex = -1;
             lastStep = step;
             lastStepIdx = stepIdx;
             lanePatternIdx = lanePIdx;
         }
-        if (stepChop == chopGlitch)
+        if (stepChop == chopGlitch && newGlitch)
+        {
+            double back = 0.0;
+            if (tickGlitch (stepGlitch, p, ppq, back) && back > 0.0) { laneLag += back * samplesPerQ; laneJump = true; }
+        }
+        else if (stepChop == chopGlitch)
         {
             const double subQ = stepQ * 0.25;
             const auto si = (juce::int64) std::floor (ppq / subQ + 1.0e-9);
@@ -344,6 +405,7 @@ void Engine::process (juce::AudioBuffer<float>& buffer, const EngineParams& p, c
 
         // ---- the head you hear
         float speed = laneSm, glitchRatio = 1.0f;
+        GlitchRun* glNow = nullptr;   // the new glitch playing right now, if any
         bool doJump = false;
         float grainSize = sizeSamples;
         if (! anyMove)
@@ -351,7 +413,16 @@ void Engine::process (juce::AudioBuffer<float>& buffer, const EngineParams& p, c
             if (wasMoving && std::abs (lag - laneLag) > 1.0) doJump = true;   // a move let go: back to the lane
             lag = laneLag;
             doJump = doJump || laneJump;
-            if (stepChop == chopGlitch) grainSize = std::min (grainSize, (float) (stepQ * 0.25 * samplesPerQ));
+            if (stepChop == chopGlitch)
+            {
+                if (newGlitch)
+                {
+                    grainSize = std::min (grainSize, (float) (std::min (stepGlitch.sliceQ, stepQ) * samplesPerQ));
+                    glitchRatio = stepGlitch.pitch;
+                    glNow = &stepGlitch;
+                }
+                else grainSize = std::min (grainSize, (float) (stepQ * 0.25 * samplesPerQ));
+            }
         }
         else
         {
@@ -359,7 +430,7 @@ void Engine::process (juce::AudioBuffer<float>& buffer, const EngineParams& p, c
             if (active[0]) target = -2.5f;
             else if (active[1])
             {
-                const float x = (float) std::clamp ((ppq - brakeStartPpq) / 1.0, 0.0, 1.0);
+                const float x = (float) std::clamp ((ppq - brakeStartPpq) / brakeQ, 0.0, 1.0);
                 target = brakeFrom * std::pow (1.0f - x, 1.6f);
             }
             else if (active[4]) target = -1.0f;
@@ -373,7 +444,16 @@ void Engine::process (juce::AudioBuffer<float>& buffer, const EngineParams& p, c
                 const auto ri = (juce::int64) std::floor (ppq / repeatQ + 1.0e-9);
                 if (ri != repeatIndex) { lag += repeatQ * samplesPerQ; repeatIndex = ri; doJump = true; }
             }
-            if (active[5])
+            if (active[5] && newGlitch)
+            {
+                double back = 0.0;
+                if (! padGlitch.on) startGlitch (padGlitch, p, ppq, barQ);
+                if (tickGlitch (padGlitch, p, ppq, back)) { lag += back * samplesPerQ; doJump = true; }
+                glitchRatio = padGlitch.pitch;
+                grainSize = std::min (grainSize, (float) (padGlitch.sliceQ * samplesPerQ));
+                glNow = &padGlitch;
+            }
+            else if (active[5])
             {
                 const auto gi = (juce::int64) std::floor (ppq / kGlitchMoveQ + 1.0e-9);
                 if (gi != moveGlitchIndex)
@@ -447,6 +527,28 @@ void Engine::process (juce::AudioBuffer<float>& buffer, const EngineParams& p, c
         const float gateTarget = (! anyMove && stepChop == chopGate) ? 0.0f : 1.0f;
         gateGain += (gateTarget - gateGain) * gateCoeff;
         wl *= tapeGain * gateGain; wr *= tapeGain * gateGain;
+
+        // ---- the new GLITCH's filter jumps and stereo throws (0.5), faded in and out over a few ms
+        if (glNow != nullptr || glAmt > 0.0001f)
+        {
+            glAmt += ((glNow != nullptr ? 1.0f : 0.0f) - glAmt) * gateCoeff;
+            if (glNow != nullptr)
+            {
+                if ((i & 7) == 0) glFilter.set (sr, glNow->freq, 1.6);
+                glPanSm += (glNow->pan - glPanSm) * gateCoeff;
+            }
+            if (glFilterOn)
+            {
+                const float fl = 0.25f * wl + 1.1f * glFilter.process (wl, 0).bp;
+                const float fr = 0.25f * wr + 1.1f * glFilter.process (wr, 1).bp;
+                wl += glAmt * (fl - wl); wr += glAmt * (fr - wr);
+            }
+            const float pan = glAmt * glPanSm;
+            wl *= std::min (1.0f, 1.0f - pan); wr *= std::min (1.0f, 1.0f + pan);
+        }
+        else if (! padGlitch.on && ! stepGlitch.on) glFilter.reset();
+        if (! active[5]) padGlitch.on = false;
+        if (stepChop != chopGlitch) stepGlitch.on = false;
 
         // ---- COLOUR: tape warmth, crush, the speed filter, echo
         if (tapeAmt > 0.0f)

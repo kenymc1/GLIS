@@ -150,4 +150,44 @@ inline void applyMode (EngineParams& e, int mode, const std::array<float, 4>& ma
         default: break;   // OFF
     }
 }
+
+/** SIMPLE's five big knobs (0.5), each 0..1 with 0.5 leaving your sound exactly as it is. They play on top of
+    your settings and any mode, so FULL still shows what you set and the knobs push it one way or the other. */
+inline void applyBigKnobs (EngineParams& e, float bendK, float chopK, float tapeK, float dirtK, float spaceK) noexcept
+{
+    auto off = [] (float k) { return std::abs (k - 0.5f) < 1.0e-4f; };
+    // an amount and its switch: to the right it grows towards all of it (switching on), to the left it fades to none
+    auto push = [] (bool& on, float& amt, float k, float most)
+    {
+        const float base = on ? std::clamp (amt, 0.0f, 1.0f) : 0.0f;
+        const float d = k - 0.5f;
+        const float a = d > 0.0f ? base + (most - base) * std::min (1.0f, 2.0f * d) * (most > base ? 1.0f : 0.0f) : base * 2.0f * k;
+        on = a > 0.005f;
+        amt = a;
+    };
+    if (! off (bendK))
+    {
+        e.speedDepth = std::clamp (e.speedDepth * 2.0f * bendK, 0.0f, 2.0f);
+        e.regrab = bendK > 0.5f ? std::min (0.7f, e.regrab + (bendK - 0.5f) * 0.9f) : e.regrab * 2.0f * bendK;
+    }
+    if (! off (chopK))
+    {
+        const float d = chopK - 0.5f;
+        e.sizeMs = std::clamp (e.sizeMs * std::exp2 (-3.0f * d), 5.0f, 1000.0f);
+        e.scatter = d > 0.0f ? std::min (1.0f, e.scatter + d * 1.2f) : e.scatter * 2.0f * chopK;
+        e.glChaos = std::clamp (e.glChaos + d, 0.0f, 1.0f);
+        e.glSpread = std::clamp (e.glSpread + d, 0.0f, 1.0f);
+    }
+    if (! off (tapeK)) { push (e.tapeOn, e.tapeAmt, tapeK, 0.95f); push (e.filterOn, e.filterAmt, tapeK, 0.9f); }
+    if (! off (dirtK))
+    {
+        push (e.crushOn, e.crushAmt, dirtK, 0.85f);
+        e.tone = std::clamp (e.tone - 14.0f * (dirtK - 0.5f), -12.0f, 12.0f);
+    }
+    if (! off (spaceK))
+    {
+        push (e.echoOn, e.echoAmt, spaceK, 0.7f);
+        e.width = spaceK > 0.5f ? e.width + (2.0f - e.width) * (spaceK - 0.5f) * 1.2f : e.width * 2.0f * spaceK;
+    }
+}
 } // namespace glis

@@ -235,11 +235,16 @@ void GlisLookAndFeel::drawRotarySlider (juce::Graphics& g, int x, int y, int w, 
     {
         juce::Path val;
         val.addCentredArc (c.x, c.y, ar, ar, 0.0f, std::min (from, angle), std::max (from, angle), true);
-        const auto lo = blue ? col::blueLo : col::lo, hi = blue ? col::blueHi : col::hi;
+        auto lo = blue ? col::blueLo : col::lo, hi = blue ? col::blueHi : col::hi;
+        if (s.getProperties().contains ("arc"))
+        {
+            const juce::Colour a ((juce::uint32) (juce::int64) s.getProperties()["arc"]);
+            lo = a.darker (0.25f); hi = a.brighter (0.2f);
+        }
         juce::ColourGradient gr (lo, c.x - r, c.y + r, hi, c.x + r, c.y - r, false);
         g.setGradientFill (gr);
         g.strokePath (val, juce::PathStrokeType (trackW, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
-        g.setColour ((blue ? col::blue : col::acc).withAlpha (0.16f));
+        g.setColour ((s.getProperties().contains ("arc") ? juce::Colour ((juce::uint32) (juce::int64) s.getProperties()["arc"]) : (blue ? col::blue : col::acc)).withAlpha (0.16f));
         g.strokePath (val, juce::PathStrokeType (trackW * 2.6f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
     }
 
@@ -355,5 +360,19 @@ void GlisLookAndFeel::drawTooltip (juce::Graphics& g, const juce::String& t, int
     juce::AttributedString s; s.append (t, inter (Weight::regular, 10.5f), col::ink);
     juce::TextLayout tl; tl.createLayoutWithBalancedLineLengths (s, 280.0f);
     tl.draw (g, r.reduced (10.0f, 7.0f));
+}
+} // namespace glis::ui
+
+namespace glis::ui
+{
+void GlisLookAndFeel::drawCallOutBoxBackground (juce::CallOutBox& box, juce::Graphics& g, const juce::Path& path, juce::Image&)
+{
+    const juce::Colour edgeC ((juce::uint32) (juce::int64) box.getProperties().getWithDefault ("edge", (juce::int64) col::fxGlch.getARGB()));
+    g.setColour (juce::Colours::black.withAlpha (0.5f));
+    g.fillPath (path, juce::AffineTransform::translation (0.0f, 3.0f));
+    g.setColour (col::panel);
+    g.fillPath (path);
+    g.setColour (edgeC);
+    g.strokePath (path, juce::PathStrokeType (1.6f));
 }
 } // namespace glis::ui

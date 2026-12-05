@@ -714,6 +714,133 @@ int main()
         CHECK (playable, "every shape plays cleanly");
     }
 
+    std::printf ("0.5: lanes, LENGTH, pad rows, HOLD, glitch, 64 steps\n");
+    {
+        // each effect lane all the way up, over the whole pattern
+        auto fullLane = [] (int k)
+        {
+            auto p = cleanParams();
+            p.fx[(size_t) k].add (0.0f, 1.0f);
+            p.fx[(size_t) k].add (1.0f, 1.0f);
+            return p;
+        };
+        const float want[] = { 2.0f, 0.25f, 0.0f, -1.0f };
+        const char* names[] = { "FAST", "SLOW", "STOP", "REVERSE" };
+        for (int k = 0; k < 4; ++k)
+        {
+            const auto p = fullLane (k);
+            CHECK (std::abs (laneSpeedAt (p, 0.3) - want[k]) < 1.0e-4f, "%s all the way up plays at %.2fx (%.2fx)", names[k], want[k], laneSpeedAt (p, 0.3));
+        }
+        {
+            auto p = cleanParams();
+            CHECK (std::abs (laneSpeedAt (p, 0.3) - 1.0f) < 1.0e-6f, "with no FAST, SLOW, STOP or REVERSE nodes the speed is the ALL lane's (%.3fx)", laneSpeedAt (p, 0.3));
+            p.fx[1].add (0.0f, 1.0f); p.fx[1].add (1.0f, 1.0f);
+            p.nodes.add (0.0f, speedToLane (0.5f)); p.nodes.add (1.0f, speedToLane (0.5f));
+            CHECK (std::abs (laneSpeedAt (p, 0.5) - 0.125f) < 1.0e-4f, "the lanes play on top of each other: ALL at 0.5x with SLOW all the way is 0.125x (%.3fx)", laneSpeedAt (p, 0.5));
+        }
+        {
+            // STOP on the second half of the pattern: where you are 1.5 bars in depends on the LENGTH
+            auto p = cleanParams();
+            p.fx[2].add (0.0f, 0.0f); p.fx[2].add (0.49f, 0.0f); p.fx[2].add (0.5f, 1.0f); p.fx[2].add (1.0f, 1.0f);
+            float sp[5] {};
+            const int lens[] = { 1, 2, 4, 8, 16 };
+            for (int i = 0; i < 5; ++i)
+            {
+                auto q = p; q.bars = lens[i];
+                Engine e;
+                run (e, q, 3.2, sine (300.0f), [&] (int b, EngineParams&, Transport&, MoveEvents&) { if (b * kBlock >= (int) (kSr * 3.05) && sp[i] == 0.0f) sp[i] = 1.0f + e.speedNow.load(); });
+                sp[i] -= 1.0f;
+            }
+            CHECK (std::abs (sp[0]) < 0.05f && std::abs (sp[1]) < 0.05f && std::abs (sp[3] - 1.0f) < 0.05f && std::abs (sp[4] - 1.0f) < 0.05f,
+                   "LENGTH 8 and 16 stretch the pattern: 1.5 bars in, 1 and 2 bars are in the STOP half, 8 and 16 aren't (%.2f %.2f %.2f %.2f %.2f)",
+                   sp[0], sp[1], sp[2], sp[3], sp[4]);
+        }
+        {
+            // a pad row: REVERSE on the 4th eighth note (beat 2.5, 0.75 s at 120 bpm)
+            auto p = cleanParams();
+            p.quantise = 0;
+            p.padRows[4][0] = (uint16_t) (1u << 3);
+            p.padRowOn[4] = true;
+            Engine e;
+            int before = -1, during = -1;
+            run (e, p, 1.2, sine (300.0f), [&] (int b, EngineParams&, Transport&, MoveEvents&)
+            {
+                const double t = (double) b * kBlock / kSr;
+                if (before < 0 && t >= 0.5) before = e.movesActive.load() & 16;
+                if (during < 0 && t >= 0.8) during = e.movesActive.load() & 16;
+            });
+            CHECK (before == 0 && during != 0, "a step in the REVERSE row plays REVERSE on its eighth note");
+            p.padRowOn[4] = false;
+            Engine e2;
+            int off = -1;
+            run (e2, p, 1.2, sine (300.0f), [&] (int b, EngineParams&, Transport&, MoveEvents&) { if (off < 0 && (double) b * kBlock / kSr >= 0.8) off = e2.movesActive.load() & 16; });
+            CHECK (off == 0, "switching the row off leaves it silent");
+        }
+        {
+            // HOLD 1 BEAT: a quick tap on REVERSE plays a whole beat (0.5 s)
+            auto p = cleanParams();
+            p.quantise = 0;
+            p.hold[4] = 4;
+            Engine e;
+            int mid = -1, late = -1;
+            run (e, p, 1.5, sine (300.0f), [&] (int b, EngineParams&, Transport&, MoveEvents& mv)
+            {
+                if (b == 20) { mv.add (0, 4, true); mv.add (100, 4, false); }
+                const double t = (double) (b - 20) * kBlock / kSr;
+                if (mid < 0 && t >= 0.4) mid = e.movesActive.load() & 16;
+                if (late < 0 && t >= 0.65) late = e.movesActive.load() & 16;
+            });
+            CHECK (mid != 0 && late == 0, "HOLD 1 BEAT: one quick tap plays a beat, then lets go");
+        }
+        {
+            // the new glitch: the same seed with LOCK plays the same glitch, another seed doesn't, every mode stays sound
+            auto glitch = [] (int mode, int seed, bool lock, float* peak = nullptr)
+            {
+                auto p = cleanParams();
+                p.quantise = 0; p.glMode = mode; p.glSeed = seed; p.glLock = lock;
+                Engine e;
+                auto out = run (e, p, 2.0, sine (220.0f), [&] (int b, EngineParams&, Transport&, MoveEvents& mv)
+                {
+                    if (b == 20) mv.add (0, 5, true);
+                    if (b == 150) mv.add (0, 5, false);
+                });
+                if (peak != nullptr) *peak = out.getMagnitude (0, out.getNumSamples());
+                return out;
+            };
+            auto diffOf = [] (const juce::AudioBuffer<float>& a, const juce::AudioBuffer<float>& b)
+            {
+                float d = 0.0f;
+                for (int c = 0; c < 2; ++c) for (int i = 0; i < a.getNumSamples(); ++i) d = std::max (d, std::abs (a.getSample (c, i) - b.getSample (c, i)));
+                return d;
+            };
+            const auto a = glitch (1, 27, true), b = glitch (1, 27, true), c = glitch (1, 28, true);
+            CHECK (diffOf (a, b) == 0.0f && diffOf (a, c) > 0.01f, "LOCK: seed 27 plays the same glitch twice, seed 28 plays another (%.3f)", diffOf (a, c));
+            bool sound = true;
+            for (int m = 0; m < 4; ++m)
+            {
+                float pk = 0.0f;
+                const auto o = glitch (m, 27, false, &pk);
+                for (int i = 0; i < o.getNumSamples(); ++i) if (! std::isfinite (o.getSample (0, i)) || ! std::isfinite (o.getSample (1, i))) sound = false;
+                if (pk > 2.0f || pk < 0.01f) sound = false;
+            }
+            CHECK (sound, "CLASSIC, JUMP, SWEEP UP and SWEEP DOWN all play cleanly");
+            const auto l = glitch (1, 27, true);
+            float side = 0.0f;
+            for (int i = 0; i < l.getNumSamples(); ++i) side = std::max (side, std::abs (l.getSample (0, i) - l.getSample (1, i)));
+            CHECK (side > 0.01f, "SPREAD throws slices left and right (%.3f)", side);
+        }
+        {
+            // 64 steps: on 4 bars at 1/16, a GATE on step 41 cuts 5.0 to 5.125 s
+            auto p = cleanParams();
+            p.bars = 4; p.grid = 3; p.chopLen = 64;
+            p.chop[40] = chopGate;
+            Engine e;
+            auto out = run (e, p, 5.5, sine (300.0f));
+            const float gated = rms (out, (int) (kSr * 5.02), (int) (kSr * 5.1)), open = rms (out, (int) (kSr * 1.02), (int) (kSr * 1.1));
+            CHECK (gated < 0.05f * open && open > 0.1f, "with 64 steps, step 41 plays where it sits (%.4f against %.3f)", gated, open);
+        }
+    }
+
     std::printf ("\n%d checks, %d failed\n", checks, failures);
     return failures == 0 ? 0 : 1;
 }

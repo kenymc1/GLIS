@@ -63,6 +63,33 @@ public:
     /** Puts a curve from the SHAPES library on the lane (one undo step). */
     void loadShape (int index);
     void clearChops();
+    int getShapeIndex() const;
+
+    // ---- 0.5: the FAST, SLOW, STOP and REVERSE lanes (lane 0 to 3). Heights: 0 does nothing, 1 is all of it.
+    glis::LaneNodes getFxNodes (int lane) const;
+    void writeFxNodes (int lane, const glis::LaneNodes& nodes);
+    static std::vector<std::pair<juce::String, float>> fxNodePairs (int lane, const glis::LaneNodes& nodes);
+    void clearFxLane (int lane);
+    void flipFxLane (int lane);
+
+    // ---- 0.5: chop steps. A cell past the steps there are plays them again; changing one past 32 makes 64.
+    int chopLength() const;
+    int chopAt (int cell) const;
+    void setChop (int cell, int kind);
+
+    // ---- 0.5: pad rows, one 1/8 step at a time
+    bool padStep (int move, int step) const;
+    void setPadStep (int move, int step, bool on);
+    int padHits() const;
+    void clearPadRows();
+    /** Writes the pad rows as a MIDI clip on the pad keys, for dragging into your DAW. */
+    juce::Result writePadRowsMidi (juce::File& made);
+    /** A new seed for the GLITCH. */
+    void rollGlitch();
+
+    // ---- 0.5: SIMPLE or FULL. Each set remembers its view; sets made before 0.5 open in FULL.
+    bool isSimpleView() const { return apvts.state.getProperty ("view", "full").toString() == "simple"; }
+    void setSimpleView (bool simple) { apvts.state.setProperty ("view", simple ? "simple" : "full", nullptr); }
     /** A pad on the screen: down or up (in LATCH mode a press toggles it). */
     void padPress (int move, bool down);
 
@@ -153,6 +180,8 @@ private:
     int gestureDepth = 0;
     bool applyingBulk = false;
     juce::Random random;
+    std::array<bool, glis::kNumMoves> padTouching {};
+    float proc_chopCopy (int i) const;
 
     // MIDI learn (the audio thread reads the map and queues moves; the message thread applies them)
     std::atomic<bool> learning { false }, learningKey { false };

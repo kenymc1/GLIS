@@ -59,6 +59,9 @@ public:
     juce::Font getTextButtonFont (juce::TextButton&, int h) override;
     juce::Font getPopupMenuFont() override;
     void drawPopupMenuBackground (juce::Graphics&, int w, int h) override;
+    void drawCallOutBoxBackground (juce::CallOutBox&, juce::Graphics&, const juce::Path&, juce::Image&) override;
+    int getCallOutBoxBorderSize (const juce::CallOutBox&) override { return 14; }
+    float getCallOutBoxCornerSize (const juce::CallOutBox&) override { return 10.0f; }
     juce::Font getAlertWindowTitleFont() override;
     juce::Font getAlertWindowMessageFont() override;
     juce::Font getAlertWindowFont() override;
@@ -73,6 +76,8 @@ using W = GlisLookAndFeel::Weight;
 using LnF = GlisLookAndFeel;
 /** Marks a component as blue (the detail colour) instead of orange. */
 inline void makeBlue (juce::Component& c) { c.getProperties().set ("blue", true); }
+/** Gives a knob's arc its own colour (the FX row and the big knobs). */
+inline void setArc (juce::Component& c, juce::Colour a) { c.getProperties().set ("arc", (juce::int64) a.getARGB()); }
 inline bool isBlue (const juce::Component& c) { return (bool) c.getProperties().getWithDefault ("blue", false); }
 
 /** What a speed does, for colour: 0 normal, 1 slower, 2 stopped, 3 reverse, 4 faster. */

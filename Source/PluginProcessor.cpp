@@ -21,7 +21,11 @@ juce::String formatValue (const ParamDef& d, float v)
     if (d.unit == "dB") return (v > 0.05f ? "+" : "") + juce::String (v, 1) + " dB";
     if (d.unit == "st") return (v > 0.05f ? "+" : "") + juce::String (v, std::abs (v - std::round (v)) < 0.05f ? 0 : 1) + " st";
     if (d.unit == "ms") return juce::String (juce::roundToInt (v)) + " ms";
+    if (d.unit == "Hz" && d.id.rfind ("gl_", 0) == 0)
+        return v >= 1000.0f ? juce::String (v / 1000.0f, v >= 9950.0f ? 0 : 1) + " kHz" : juce::String (juce::roundToInt (v)) + " Hz";
     if (d.unit == "Hz") return v < 10.0f ? juce::String ("Off") : juce::String (juce::roundToInt (v)) + " Hz";
+    if (d.unit == "oct") return juce::String (juce::CharPointer_UTF8 ("\xc2\xb1")) + juce::String (v, std::abs (v - std::round (v)) < 0.05f ? 0 : 1) + " oct";
+    if (d.unit == "%" && d.id == "gl_accel") return (v > 0.5f ? "+" : "") + juce::String (juce::roundToInt (v)) + "%";
     if (d.unit == "lane")
     {
         const float s = laneToSpeed (v);
@@ -37,7 +41,9 @@ bool isAction (const std::string& id) { return id.rfind ("mv_", 0) == 0; }
 /** Parameters that belong to the session rather than to a sound. */
 bool isSession (const std::string& id)
 {
-    return id == "in_gain" || id == "out_gain" || id == "move_key" || id == "quantise" || id == "latch";
+    // 0.5: the pads' own settings (HOLD and the glitch) belong to how you play, so presets leave them alone
+    return id == "in_gain" || id == "out_gain" || id == "move_key" || id == "quantise" || id == "latch"
+        || id.rfind ("hold_", 0) == 0 || id.rfind ("gl_", 0) == 0;
 }
 } // namespace
 
@@ -103,8 +109,13 @@ GlisAudioProcessor::GlisAudioProcessor()
     refreshUserPresets();
     // a new GLIS starts on the 1/16 grid with CATCH UP on. Sessions and presets saved before 0.3 don't
     // have these, so they load with the defaults (AUTO, CATCH UP off) and play exactly as they did.
-    for (const auto& [id, val] : { std::pair<const char*, float> { "grid", 3.0f }, { "catch_up", 1.0f } })
+    // 0.5: a new GLIS opens in SIMPLE, with 64 chop steps, the new GLITCH and HOLD lengths on the pads.
+    // Sets made before 0.5 have none of these, so they open in FULL and play exactly as they did.
+    for (const auto& [id, val] : { std::pair<const char*, float> { "grid", 3.0f }, { "catch_up", 1.0f }, { "chop_len", 1.0f },
+                                   { "gl_mode", 1.0f }, { "hold_spin", 4.0f }, { "hold_brake", 4.0f }, { "hold_half", 6.0f },
+                                   { "hold_repeat", 2.0f }, { "hold_reverse", 5.0f } })
         if (auto* param = apvts.getParameter (id)) param->setValueNotifyingHost (param->convertTo0to1 (val));
+    apvts.state.setProperty ("view", "simple", nullptr);
     startTimerHz (30);
 }
 
@@ -141,7 +152,7 @@ EngineParams GlisAudioProcessor::readParams() const
     e.speedDepth = v ("speed") * 0.01f;
     e.sizeMs = v ("size"); e.smooth = v ("smooth") * 0.01f; e.scatter = v ("scatter") * 0.01f; e.pitchSt = v ("pitch");
     e.regrab = v ("regrab") * 0.01f; e.width = v ("width") * 0.01f;
-    e.pattern = i ("pattern"); e.glide = b ("glide"); e.keepKey = b ("keep_key");
+    e.pattern = i ("pattern"); e.bars = lengthBars (e.pattern, i ("long_len")); e.glide = b ("glide"); e.keepKey = b ("keep_key");
     e.grid = i ("grid"); e.catchUp = b ("catch_up");
     e.quantise = i ("quantise"); e.latch = b ("latch"); e.moveKey = i ("move_key");
     for (int m = 0; m < kNumMoves; ++m) e.movePressed[(size_t) m] = b (moveId (m));
@@ -160,8 +171,31 @@ EngineParams GlisAudioProcessor::readParams() const
         e.nodes.b[(size_t) k] = v (nodeId ('b', k));
     }
     e.nodes.tidy();
-    for (int k = 0; k < kNumSteps; ++k) e.chop[(size_t) k] = i (chopId (k));
+    for (int k = 0; k < kMaxSteps; ++k) e.chop[(size_t) k] = i (chopId (k));
+    e.chopLen = i ("chop_len") == 1 ? kMaxSteps : kNumSteps;
+    for (int L = 0; L < kNumFxLanes; ++L)
+    {
+        auto& f = e.fx[(size_t) L];
+        f.n = juce::jlimit (0, kFxNodes, i (fxLaneId (L, 'n', 0)));
+        for (int k = 0; k < f.n; ++k)
+        {
+            f.t[(size_t) k] = v (fxLaneId (L, 't', k));
+            f.u[(size_t) k] = v (fxLaneId (L, 'u', k));
+            f.b[(size_t) k] = v (fxLaneId (L, 'b', k));
+        }
+        f.tidy();
+    }
+    for (int m = 0; m < kNumMoves; ++m)
+    {
+        e.padRowOn[(size_t) m] = b (padRowOnId (m));
+        for (int w = 0; w < kPadRowWords; ++w) e.padRows[(size_t) m][(size_t) w] = (uint16_t) juce::jlimit (0, 65535, i (padRowId (m, w)));
+    }
+    for (int m = 0; m < 5; ++m) e.hold[(size_t) m] = i (holdId (m));
+    e.glMode = i ("gl_mode"); e.glChaos = v ("gl_chaos") * 0.01f; e.glRange = v ("gl_range"); e.glRate = i ("gl_rate");
+    e.glAccel = v ("gl_accel") * 0.01f; e.glSpread = v ("gl_spread") * 0.01f; e.glLo = v ("gl_lo"); e.glHi = v ("gl_hi");
+    e.glSeed = i ("gl_seed"); e.glLock = b ("gl_lock");
     applyMode (e, i ("mode"), { v ("macro_1") * 0.01f, v ("macro_2") * 0.01f, v ("macro_3") * 0.01f, v ("macro_4") * 0.01f });
+    applyBigKnobs (e, v ("s_bend") * 0.01f, v ("s_chop") * 0.01f, v ("s_tape") * 0.01f, v ("s_dirt") * 0.01f, v ("s_space") * 0.01f);
     return e;
 }
 
@@ -344,12 +378,181 @@ void GlisAudioProcessor::loadShape (int index)
     if (index < 0 || index >= (int) list.size()) return;
     // the curve becomes a few nodes you can move: bent runs turn into one bent segment
     setParamsAsOne (nodePairs (nodesFromSpeeds (list[(size_t) index].make(), getPlain ("glide") > 0.5f, kShapeFit)));
+    apvts.state.setProperty ("shape", index, nullptr);
+}
+
+int GlisAudioProcessor::getShapeIndex() const { return (int) apvts.state.getProperty ("shape", -1); }
+
+// ---- 0.5: the FAST, SLOW, STOP and REVERSE lanes
+LaneNodes GlisAudioProcessor::getFxNodes (int lane) const
+{
+    LaneNodes L;
+    L.n = juce::jlimit (0, kFxNodes, (int) std::lround (getPlain (fxLaneId (lane, 'n', 0))));
+    for (int k = 0; k < L.n; ++k)
+    {
+        L.t[(size_t) k] = getPlain (fxLaneId (lane, 't', k));
+        L.u[(size_t) k] = getPlain (fxLaneId (lane, 'u', k));
+        L.b[(size_t) k] = getPlain (fxLaneId (lane, 'b', k));
+    }
+    L.tidy();
+    return L;
+}
+
+std::vector<std::pair<juce::String, float>> GlisAudioProcessor::fxNodePairs (int lane, const LaneNodes& given)
+{
+    auto L = given;
+    L.tidy();
+    L.n = std::min (L.n, kFxNodes);
+    // a lane that does nothing anywhere has no nodes at all
+    bool any = false;
+    for (int k = 0; k < L.n; ++k) any = any || L.u[(size_t) k] > 1.0e-4f;
+    if (! any) L.n = 0;
+    std::vector<std::pair<juce::String, float>> v;
+    v.push_back ({ fxLaneId (lane, 'n', 0), (float) L.n });
+    for (int k = 0; k < kFxNodes; ++k)
+    {
+        const bool on = k < L.n;
+        v.push_back ({ fxLaneId (lane, 't', k), on ? L.t[(size_t) k] : 0.0f });
+        v.push_back ({ fxLaneId (lane, 'u', k), on ? L.u[(size_t) k] : 0.0f });
+        v.push_back ({ fxLaneId (lane, 'b', k), on ? L.b[(size_t) k] : 0.0f });
+    }
+    return v;
+}
+
+void GlisAudioProcessor::writeFxNodes (int lane, const LaneNodes& nodes)
+{
+    const auto v = fxNodePairs (lane, nodes);
+    const int newCount = (int) v.front().second;
+    const int oldCount = (int) std::lround (getPlain (fxLaneId (lane, 'n', 0)));
+    auto set = [this] (const juce::String& id, float val)
+    {
+        if (auto* raw = apvts.getRawParameterValue (id); raw != nullptr && std::abs (raw->load() - val) > 1.0e-6f) setParamPlain (id, val);
+    };
+    if (newCount < oldCount) set (v.front().first, (float) newCount);
+    for (size_t k = 1; k < v.size(); ++k) set (v[k].first, v[k].second);
+    if (newCount >= oldCount) set (v.front().first, (float) newCount);
+}
+
+void GlisAudioProcessor::clearFxLane (int lane) { setParamsAsOne (fxNodePairs (lane, {})); }
+
+void GlisAudioProcessor::flipFxLane (int lane)
+{
+    setParamsAsOne (fxNodePairs (lane, flipNodes (getFxNodes (lane), getPlain ("glide") > 0.5f)));
+}
+
+// ---- 0.5: chop steps past 32
+int GlisAudioProcessor::chopLength() const { return getPlain ("chop_len") > 0.5f ? kMaxSteps : kNumSteps; }
+
+int GlisAudioProcessor::chopAt (int cell) const
+{
+    return (int) std::lround (getPlain (chopId (((cell % chopLength()) + chopLength()) % chopLength())));
+}
+
+void GlisAudioProcessor::setChop (int cell, int kind)
+{
+    if (cell < 0) return;
+    if (cell >= kNumSteps && chopLength() == kNumSteps)
+    {
+        if (cell % kMaxSteps < kNumSteps) { setParamPlain (chopId (cell % kNumSteps), (float) kind); return; }
+        // the first step past 32 you change: the 32 you have are copied on, so everything else plays as it did
+        for (int i = kNumSteps; i < kMaxSteps; ++i) setParamPlain (chopId (i), proc_chopCopy (i - kNumSteps));
+        setParamPlain ("chop_len", 1.0f);
+    }
+    setParamPlain (chopId (cell % chopLength()), (float) kind);
+}
+
+float GlisAudioProcessor::proc_chopCopy (int i) const { return getPlain (chopId (i)); }
+
+// ---- 0.5: pad rows
+bool GlisAudioProcessor::padStep (int move, int step) const
+{
+    if (step < 0 || step >= kPadRowSteps) return false;
+    const int w = (int) std::lround (getPlain (padRowId (move, step >> 4)));
+    return ((w >> (step & 15)) & 1) != 0;
+}
+
+void GlisAudioProcessor::setPadStep (int move, int step, bool on)
+{
+    if (step < 0 || step >= kPadRowSteps) return;
+    int w = (int) std::lround (getPlain (padRowId (move, step >> 4)));
+    w = on ? (w | (1 << (step & 15))) : (w & ~(1 << (step & 15)));
+    setParamPlain (padRowId (move, step >> 4), (float) w);
+}
+
+int GlisAudioProcessor::padHits() const
+{
+    int n = 0;
+    for (int m = 0; m < kNumMoves; ++m)
+    {
+        bool last = false;
+        for (int i = 0; i < kPadRowSteps; ++i) { const bool on = padStep (m, i); if (on && ! last) ++n; last = on; }
+    }
+    return n;
+}
+
+void GlisAudioProcessor::clearPadRows()
+{
+    std::vector<std::pair<juce::String, float>> v;
+    for (int m = 0; m < kNumMoves; ++m)
+        for (int w = 0; w < kPadRowWords; ++w) v.push_back ({ padRowId (m, w), 0.0f });
+    setParamsAsOne (v);
+}
+
+juce::Result GlisAudioProcessor::writePadRowsMidi (juce::File& made)
+{
+    // the pad rows as a MIDI clip on the pad keys, one note for each run of lit steps
+    const double barQ = 4.0 * engine.sigNum.load() / std::max (1, engine.sigDen.load());
+    const int bars = lengthBars ((int) std::lround (getPlain ("pattern")), (int) std::lround (getPlain ("long_len")));
+    const int steps = juce::jlimit (1, kPadRowSteps, (int) std::ceil (bars * barQ / 0.5 - 1.0e-6));
+    const int key = (int) std::lround (getPlain ("move_key"));
+    constexpr int tpq = 960;
+    juce::MidiMessageSequence seq;
+    seq.addEvent (juce::MidiMessage::tempoMetaEvent ((int) (60000000.0 / std::max (20.0f, engine.bpm.load()))), 0.0);
+    seq.addEvent (juce::MidiMessage::timeSignatureMetaEvent (engine.sigNum.load(), std::max (1, engine.sigDen.load())), 0.0);
+    int notes = 0;
+    for (int m = 0; m < kNumMoves; ++m)
+    {
+        if (getPlain (padRowOnId (m)) < 0.5f) continue;
+        for (int i = 0; i < steps;)
+        {
+            if (! padStep (m, i)) { ++i; continue; }
+            int j = i;
+            while (j < steps && padStep (m, j)) ++j;
+            const int note = juce::jlimit (0, 127, key + m);
+            seq.addEvent (juce::MidiMessage::noteOn (1, note, (juce::uint8) 100), i * tpq / 2.0);
+            seq.addEvent (juce::MidiMessage::noteOff (1, note), j * tpq / 2.0 - 1.0);
+            ++notes;
+            i = j;
+        }
+    }
+    if (notes == 0) return juce::Result::fail ("The pad rows are empty: light some steps, then drag.");
+    seq.updateMatchedPairs();
+    seq.addEvent (juce::MidiMessage::endOfTrack(), steps * tpq / 2.0);
+    juce::MidiFile mf;
+    mf.setTicksPerQuarterNote (tpq);
+    mf.addTrack (seq);
+    const auto file = glis::bounceFolder().getChildFile ("GLIS pad rows " + juce::Time::getCurrentTime().formatted ("%H-%M-%S") + ".mid")
+                          .getNonexistentSibling (false);
+    if (! file.getParentDirectory().createDirectory()) return juce::Result::fail ("Couldn't make the folder for the MIDI file.");
+    juce::FileOutputStream out (file);
+    if (! out.openedOk() || ! mf.writeTo (out)) return juce::Result::fail ("Couldn't write " + file.getFullPathName());
+    made = file;
+    return juce::Result::ok();
+}
+
+// ---- 0.5: the GLITCH's dice
+void GlisAudioProcessor::rollGlitch()
+{
+    int s = (int) std::lround (getPlain ("gl_seed"));
+    int n = s;
+    while (n == s) n = 1 + random.nextInt (999);
+    setParamPlain ("gl_seed", (float) n);
 }
 
 void GlisAudioProcessor::clearChops()
 {
     std::vector<std::pair<juce::String, float>> v;
-    for (int i = 0; i < kNumSteps; ++i) v.push_back ({ chopId (i), 0.0f });
+    for (int i = 0; i < kMaxSteps; ++i) v.push_back ({ chopId (i), 0.0f });
     setParamsAsOne (v);
 }
 
@@ -360,8 +563,25 @@ void GlisAudioProcessor::padPress (int move, bool down)
     if (p ("latch")->load() > 0.5f)
     {
         if (down) setParamPlain (id, p (moveId (move))->load() > 0.5f ? 0.0f : 1.0f);
+        return;
     }
-    else setParamPlain (id, down ? 1.0f : 0.0f);
+    // held: one touch from press to let go, so a host recording automation writes the whole hold
+    auto* param = apvts.getParameter (id);
+    if (param == nullptr) return;
+    if (down)
+    {
+        if (padTouching[(size_t) move]) param->endChangeGesture();
+        param->beginChangeGesture();
+        padTouching[(size_t) move] = true;
+        param->setValueNotifyingHost (1.0f);
+    }
+    else
+    {
+        if (! padTouching[(size_t) move]) param->beginChangeGesture();
+        param->setValueNotifyingHost (0.0f);
+        param->endChangeGesture();
+        padTouching[(size_t) move] = false;
+    }
 }
 
 void GlisAudioProcessor::timerCallback()
@@ -691,14 +911,15 @@ void GlisAudioProcessor::randomise()
     }
     if (! isLocked (1))
     {
-        std::array<int, kNumSteps> c {};
-        const int count = r.nextInt (9);
+        std::array<int, kMaxSteps> c {};
+        const int len = chopLength();
+        const int count = r.nextInt (9) * len / kNumSteps;
         for (int k = 0; k < count; ++k)
         {
-            const int at = chance (0.65f) ? kNumSteps / 2 + r.nextInt (kNumSteps / 2) : r.nextInt (kNumSteps);
+            const int at = chance (0.65f) ? len / 2 + r.nextInt (len / 2) : r.nextInt (len);
             c[(size_t) at] = 1 + r.nextInt (4);
         }
-        for (int i = 0; i < kNumSteps; ++i) v.push_back ({ chopId (i), (float) c[(size_t) i] });
+        for (int i = 0; i < kMaxSteps; ++i) v.push_back ({ chopId (i), (float) c[(size_t) (i % len)] });
     }
     if (! isLocked (2))
     {

@@ -118,6 +118,31 @@ int main (int argc, char** argv)
         const auto name = kv.upToFirstOccurrenceOf ("=", false, false), value = kv.fromFirstOccurrenceOf ("=", false, false);
         if (name == "shot") { shotPath = value; continue; }
         if (name == "preset") { loadPreset (*inst, value); continue; }
+        if (name == "view" || name == "lane")
+        {
+            // these live in GLIS's own state, not in a parameter
+            juce::MemoryBlock st; inst->getStateInformation (st);
+            auto host = juce::AudioProcessor::getXmlFromBinary (st.getData(), (int) st.getSize());
+            juce::MemoryBlock comp;
+            if (auto* c = host != nullptr ? host->getChildByName ("IComponent") : nullptr; c != nullptr && comp.fromBase64Encoding (c->getAllSubText()))
+            {
+                auto plugin = juce::AudioProcessor::getXmlFromBinary (comp.getData(), (int) comp.getSize());
+                const auto len = (size_t) 8 + (size_t) juce::ByteOrder::littleEndianInt (static_cast<const char*> (comp.getData()) + 4);
+                juce::MemoryBlock trailer;
+                if (len < comp.getSize()) trailer.append (static_cast<const char*> (comp.getData()) + len, comp.getSize() - len);
+                if (plugin != nullptr)
+                {
+                    if (name == "view") plugin->setAttribute ("view", value);
+                    else plugin->setAttribute ("edit_lane", value.getIntValue());
+                    juce::MemoryBlock nc; juce::AudioProcessor::copyXmlToBinary (*plugin, nc);
+                    nc.append (trailer.getData(), trailer.getSize());
+                    c->deleteAllChildElements(); c->addTextElement (nc.toBase64Encoding());
+                    juce::MemoryBlock out; juce::AudioProcessor::copyXmlToBinary (*host, out);
+                    inst->setStateInformation (out.getData(), (int) out.getSize());
+                }
+            }
+            continue;
+        }
         if (name == "hold")
         {
             for (auto* p : inst->getParameters()) if (p->getName (64) == value.upToFirstOccurrenceOf ("@", false, false)) go = p;

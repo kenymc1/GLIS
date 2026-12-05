@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.22)
 
-project(GLIS VERSION 0.4.0 LANGUAGES C CXX)
+project(GLIS VERSION 0.5.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -12,6 +12,7 @@ endif()
 
 option(GLIS_BUILD_TESTS "Build the tests" ON)
 option(GLIS_BUILD_PLUGIN "Build the plugin itself" ON)
+option(GLIS_LTO "Link-time optimisation for the plugin (off makes quick local builds)" ON)
 set(JUCE_SOURCE_DIR "" CACHE PATH "Optional path to a local JUCE checkout. Leave empty to download JUCE 8 automatically.")
 
 if(JUCE_SOURCE_DIR)
@@ -89,8 +90,10 @@ if(GLIS_BUILD_PLUGIN)
             juce::juce_dsp
         PUBLIC
             juce::juce_recommended_config_flags
-            juce::juce_recommended_lto_flags
             juce::juce_recommended_warning_flags)
+    if(GLIS_LTO)
+        target_link_libraries(GLIS PUBLIC juce::juce_recommended_lto_flags)
+    endif()
 endif()
 
 if(GLIS_BUILD_TESTS)
