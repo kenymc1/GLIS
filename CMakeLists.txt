@@ -104,6 +104,10 @@ if(GLIS_BUILD_TESTS)
     target_compile_definitions(GlisDspTests PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_STANDALONE_APPLICATION=1)
     target_link_libraries(GlisDspTests PRIVATE juce::juce_audio_basics juce::juce_audio_formats juce::juce_dsp
         juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)
+    if(MSVC)
+        # The tests keep many engines on main's stack; Windows only gives a 1 MB stack by default.
+        target_link_options(GlisDspTests PRIVATE /STACK:16777216)
+    endif()
     add_test(NAME GlisDspTests COMMAND GlisDspTests)
 
     if(GLIS_BUILD_PLUGIN)
