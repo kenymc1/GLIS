@@ -5,13 +5,6 @@
 
 namespace glis::ui
 {
-void numberBadge (juce::Graphics& g, juce::Rectangle<float> r, int n, bool blue, bool on)
-{
-    if (on) { g.setGradientFill (blue ? col::blueGrad (r) : col::orange (r)); g.fillRoundedRectangle (r, 3.5f); }
-    else { g.setColour (col::track); g.fillRoundedRectangle (r, 3.5f); }
-    text (g, r.getCentreX(), r.getY() + r.getHeight() * 0.5f - 5.5f, juce::String (n), on ? col::onInk : col::muted, 9.0f, W::extraBold, 0);
-}
-
 void numberBadge (juce::Graphics& g, juce::Rectangle<float> r, int n, juce::Colour c)
 {
     g.setColour (c);
@@ -19,31 +12,35 @@ void numberBadge (juce::Graphics& g, juce::Rectangle<float> r, int n, juce::Colo
     text (g, r.getCentreX(), r.getY() + r.getHeight() * 0.5f - 5.5f, juce::String (n), col::onInk, 9.0f, W::extraBold, 0);
 }
 
-namespace
+void DiceButton::paintButton (juce::Graphics& g, bool over, bool down)
 {
+    const auto r = getLocalBounds().toFloat().reduced (1.0f);
+    g.setColour (colour.withAlpha (down ? 0.45f : (over ? 0.32f : 0.16f)));
+    g.fillRoundedRectangle (r, 3.0f);
+    g.setColour (colour);
+    g.drawRoundedRectangle (r, 3.0f, 1.1f);
+    g.setColour (col::ink);
+    const float d = r.getWidth() * 0.16f;
+    for (auto [fx, fy] : { std::pair { 0.27f, 0.27f }, { 0.73f, 0.27f }, { 0.5f, 0.5f }, { 0.27f, 0.73f }, { 0.73f, 0.73f } })
+        g.fillEllipse (r.getX() + r.getWidth() * fx - d * 0.5f, r.getY() + r.getHeight() * fy - d * 0.5f, d, d);
+}
+
+/** A panel's title: a dot, the title, and a line after it. */
+static void titleRow (juce::Graphics& g, const juce::String& title, const juce::String& line, juce::Colour dot)
+{
+    g.setColour (dot);
+    g.fillEllipse (14.0f, 12.0f, 6.0f, 6.0f);
+    const float x = text (g, 26.0f, 8.5f, title, col::ink, 10.5f, W::extraBold, -1, 3.0f);
+    if (line.isNotEmpty()) text (g, x + 12.0f, 9.5f, line, col::muted, 9.0f, W::regular);
 }
 
 // ============================================================================ ModesPanel
-void modeTag (juce::Graphics& g, float right, float y, int m)
-{
-    if (m <= 0) return;
-    const juce::String t = juce::String (modeInfo (m).name) + " IS SHAPING THIS";
-    const auto f = LnF::inter (W::bold, 6.5f, 0.8f);
-    const float tw = juce::GlyphArrangement::getStringWidth (f, t) + 12.0f;
-    const juce::Rectangle<float> r (right - tw, y, tw, 13.0f);
-    g.setColour (col::blue.withAlpha (0.18f));
-    g.fillRoundedRectangle (r, 6.5f);
-    g.setColour (col::blue.withAlpha (0.8f));
-    g.drawRoundedRectangle (r.reduced (0.5f), 6.5f, 1.0f);
-    text (g, r.getCentreX(), r.getY() + 2.5f, t, col::blueHi, 6.5f, W::bold, 0, 0.8f);
-}
-
 ModesPanel::ModesPanel (GlisAudioProcessor& p)
     : proc (p), mode (p.apvts, "mode", { "OFF", "PURE", "DUSTY", "WARBLE", "HAZE", "SHRED", "JET", "GHOST" })
 {
     mode.setFontSize (8.5f);
-    mode.gap = 4;
-    for (auto* b : mode.buttons) b->getProperties().set ("radius", 9.0);
+    mode.gap = 6;
+    for (auto* b : mode.buttons) { b->getProperties().set ("radius", 9.0); makeBlue (*b); }
     for (int m = 0; m < kNumModes; ++m)
         mode.buttons[m]->setTooltip (juce::String (modeInfo (m).name) + ": " + modeInfo (m).line + ".");
     addAndMakeVisible (mode);
@@ -51,7 +48,7 @@ ModesPanel::ModesPanel (GlisAudioProcessor& p)
     {
         auto* kn = macros.add (new Knob (p.apvts, "macro_" + std::to_string (k), "MACRO " + juce::String (k)));
         kn->setBlue();
-        kn->titleSize = 7.5f; kn->valueSize = 9.0f; kn->titleH = 13; kn->valueH = 14; kn->showValue = false;
+        kn->showTitle = false; kn->showValue = false;
         addAndMakeVisible (kn);
     }
     update();
@@ -59,8 +56,8 @@ ModesPanel::ModesPanel (GlisAudioProcessor& p)
 
 void ModesPanel::resized()
 {
-    mode.setBounds (14, 31, 520, 22);
-    for (int k = 0; k < 4; ++k) macros[k]->setBounds (706 + k * 66, 4, 62, getHeight() - 8);
+    mode.setBounds (14, 28, 504, 20);
+    for (int k = 0; k < 4; ++k) macros[k]->setBounds (574 + k * 62, 6, 40, 34);
 }
 
 void ModesPanel::update()
@@ -83,492 +80,906 @@ void ModesPanel::update()
 void ModesPanel::paint (juce::Graphics& g)
 {
     drawPanel (g, getLocalBounds().toFloat(), true, true);
-    panelTitle (g, 14.0f, 12.0f, "MODES", {}, -1);
-    text (g, 90.0f, 13.5f, "one click sets up a sound, the four macros play it on top (the middle is the mode's own sound)", col::label, 8.5f, W::regular);
+    titleRow (g, "MODES", "one click sets up a sound, the four macros play it", col::blue);
     const auto& info = modeInfo (shownMode);
+    for (int k = 0; k < 4; ++k)
+        text (g, 594.0f + (float) k * 62.0f, 42.0f, juce::String (info.macros[(size_t) k]).toUpperCase(), shownMode > 0 ? col::label : col::faint, 6.5f, W::bold, 0, 0.8f);
     g.setColour (shownMode > 0 ? col::label : col::muted);
-    g.setFont (LnF::inter (W::regular, 8.0f));
-    g.drawFittedText (juce::String (info.name) + ": " + info.line, 546, 28, 150, 28, juce::Justification::centredLeft, 2, 0.9f);
+    g.setFont (LnF::inter (W::regular, 8.5f));
+    g.drawFittedText (juce::String (info.name) + ": " + info.line, 830, 10, 128, getHeight() - 16, juce::Justification::centredLeft, 3, 0.9f);
 }
 
-// ============================================================================ GrainsPanel
-GrainsPanel::GrainsPanel (GlisAudioProcessor& p)
-    : proc (p), size (p.apvts, "size", "SIZE"), smooth (p.apvts, "smooth", "SMOOTH"), scatter (p.apvts, "scatter", "SCATTER"),
-      pitch (p.apvts, "pitch", "PITCH"), regrab (p.apvts, "regrab", "REGRAB"), width (p.apvts, "width", "WIDTH"),
-      keepKey (p.apvts, "keep_key", { "TAPE", "KEEP KEY" }),
-      lock ([&p] { return p.isLocked (2); }, [&p] (bool b) { p.setLocked (2, b); })
+// ============================================================================ SequencerPanel
+SequencerPanel::SequencerPanel (GlisAudioProcessor& p)
+    : proc (p), gridChips (p.apvts, "seq_grid"), catchUp (p.apvts, "catch_up", "CATCH UP"),
+      lock ([&p] { return p.isLocked (0); }, [&p] (bool b) { p.setLocked (0, b); })
 {
-    for (auto* k : { &size, &smooth, &scatter, &pitch, &regrab, &width })
+    gridChips.setFontSize (8.5f);
+    gridChips.gap = 4;
+    for (auto* b : gridChips.buttons) b->getProperties().set ("radius", 9.0);
+    addAndMakeVisible (gridChips);
+    catchUp.getProperties().set ("fontSize", 8.5f);
+    catchUp.getProperties().set ("radius", 9.0);
+    addAndMakeVisible (catchUp);
+    for (auto* b : { &newBtn, &clearBtn })
     {
-        k->titleSize = 7.5f; k->valueSize = 9.0f; k->titleH = 13; k->valueH = 14;
-        addAndMakeVisible (k);
+        styleChip (*b, 8.5f);
+        b->getProperties().set ("radius", 9.0);
+        addAndMakeVisible (b);
     }
-    keepKey.setFontSize (8.0f);
-    keepKey.gap = 4;
-    for (auto* b : keepKey.buttons) b->getProperties().set ("radius", 9.0);
-    lock.setTooltip ("LOCK: RANDOMISE leaves GRAINS alone while it's locked.");
-    addAndMakeVisible (keepKey);
+    newBtn.getProperties().set ("iconPad", 18);
+    newBtn.setTooltip ("NEW: deals two to four new blocks. UNDO brings yours back.");
+    newBtn.onClick = [this] { proc.newBlocks(); };
+    dice.setTooltip (newBtn.getTooltip());
+    dice.onClick = [this] { proc.newBlocks(); };
+    dice.setInterceptsMouseClicks (false, false);
+    addAndMakeVisible (dice);
+    clearBtn.setTooltip ("CLEAR: takes every block off. UNDO brings them back.");
+    clearBtn.onClick = [this] { proc.clearBlocks(); };
+    lock.setTooltip ("LOCK: RANDOMISE leaves your blocks alone while it's locked.");
     addAndMakeVisible (lock);
+    setMouseCursor (juce::MouseCursor::CrosshairCursor);
+    update();
 }
 
-void GrainsPanel::resized()
+void SequencerPanel::resized()
 {
-    const int cw = (getWidth() - 16) / 3;
-    Knob* top[] = { &size, &smooth, &scatter };
-    Knob* bottom[] = { &pitch, &regrab, &width };
-    for (int i = 0; i < 3; ++i)
+    clearBtn.setBounds (904, 6, 50, 19);
+    newBtn.setBounds (850, 6, 50, 19);
+    dice.setBounds (855, 9, 13, 13);
+    catchUp.setBounds (772, 6, 74, 19);
+    gridChips.setBounds (626, 6, 140, 19);
+    lock.setBounds (566, 8, 12, 15);
+}
+
+int SequencerPanel::rowAt (float y) const noexcept
+{
+    for (int r = 0; r < kNumFx; ++r)
+        if (y >= rowY (r) && y < rowY (r) + rowH) return r;
+    return -1;
+}
+
+int SequencerPanel::cellAt (float x) const noexcept
+{
+    return juce::jlimit (0, cells - 1, (int) std::floor ((x - gx0) / cellW()));
+}
+
+int SequencerPanel::grid() const { return gridCells ((int) std::lround (proc.getPlain ("seq_grid"))); }
+
+int SequencerPanel::snap (float cellPos) const
+{
+    const int g = grid();
+    return juce::jlimit (0, cells, (int) std::lround (cellPos / (float) g) * g);
+}
+
+juce::Rectangle<float> SequencerPanel::cellArea (int row, int cell) const
+{
+    return { xOf (cell), rowY (row), cellW(), rowH };
+}
+
+SequencerPanel::Drag SequencerPanel::edgeAt (int row, float x, int& first, int& len) const
+{
+    for (float probe : { x, x - 5.0f, x + 5.0f })
     {
-        top[i]->setBounds (8 + i * cw, 30, cw, 70);
-        bottom[i]->setBounds (8 + i * cw, 98, cw, 70);
+        if (probe < gx0 || probe >= gx1) continue;
+        if (! shown.blockAt (row, cellAt (probe), first, len) || first >= cells) continue;
+        const float l = xOf (first), r = xOf (std::min (cells, first + len));
+        const float grab = juce::jlimit (2.0f, 5.0f, (r - l) * 0.2f);
+        if (std::abs (x - r) <= grab && r - l > 8.0f) return Drag::resizeRight;
+        if (std::abs (x - l) <= grab && r - l > 8.0f) return Drag::resizeLeft;
+        if (x >= l && x < r) return Drag::move;
     }
-    keepKey.setBounds (getWidth() - 150, getHeight() - 21, 122, 16);
-    lock.setBounds (getWidth() - 22, getHeight() - 20, 12, 14);
+    return Drag::none;
 }
 
-void GrainsPanel::update()
+void SequencerPanel::update()
 {
-    const int m = (int) std::lround (proc.getPlain ("mode"));
-    if (m != shownMode) { shownMode = m; repaint(); }
-}
-
-void GrainsPanel::paint (juce::Graphics& g)
-{
-    drawPanel (g, getLocalBounds().toFloat(), true, false);
-    panelTitle (g, 14.0f, 12.0f, "GRAINS", {}, 1);
-    text (g, 96.0f, 13.5f, "how the audio is cut up", col::muted, 8.0f, W::regular);
-    modeTag (g, (float) getWidth() - 12.0f, 10.0f, shownMode);
-    smallLabel (g, 14.0f, (float) getHeight() - 17.0f, "SPEED BENDS PITCH");
-}
-
-// ============================================================================ PerformPad
-void PerformPad::Dots::paintButton (juce::Graphics& g, bool over, bool)
-{
-    const auto r = getLocalBounds().toFloat().reduced (1.0f);
-    if (isDice)
+    auto& e = proc.getEngine();
+    const int num = std::max (1, e.sigNum.load()), den = std::max (1, e.sigDen.load());
+    const double barQ = 4.0 * num / den;
+    const int b = lengthBars ((int) std::lround (proc.getPlain ("pattern")), (int) std::lround (proc.getPlain ("long_len")));
+    const int c = juce::jlimit (1, kCells, (int) std::lround (b * barQ / kCellQ));
+    const float ph = e.phaseNow.load();
+    const int act = e.fxActive.load();
+    bool all = false;
+    if (c != cells || b != bars || num != beatsPerBar) { cells = c; bars = b; beatsPerBar = num; barCells = barQ / kCellQ; all = true; }
+    if (proc.getBlocks() != shown) { shown = proc.getBlocks(); all = true; }
+    if (act != active) { active = act; all = true; }
+    if (all) { phase = ph; repaint(); return; }
+    if (std::abs (ph - phase) > 1.0e-4f)
     {
-        g.setColour (over ? colour.withAlpha (0.3f) : colour.withAlpha (0.12f));
+        const float x0 = gx0 + phase * (gx1 - gx0), x1 = gx0 + ph * (gx1 - gx0);
+        phase = ph;
+        repaint ((int) x0 - 6, (int) gy0 - 10, 12, (int) (rowY (kNumFx - 1) + rowH - gy0) + 14);
+        repaint ((int) x1 - 6, (int) gy0 - 10, 12, (int) (rowY (kNumFx - 1) + rowH - gy0) + 14);
+    }
+}
+
+void SequencerPanel::drawBlock (juce::Graphics& g, int row, int first, int len, bool muted) const
+{
+    if (first >= cells) return;
+    const auto c = fxColour (row);
+    const float x0 = xOf (first) + 1.0f, x1 = xOf (std::min (cells, first + len)) - 1.0f;
+    const float y0 = rowY (row) + 2.5f, y1 = rowY (row) + rowH - 2.5f;
+    const juce::Rectangle<float> r (x0, y0, std::max (2.0f, x1 - x0), y1 - y0);
+    const float a = muted ? 0.28f : 1.0f;
+    const bool on = (active >> row & 1) != 0 && ! muted && phase >= 0.0f
+                    && phase * (float) cells >= (float) first && phase * (float) cells < (float) (first + len);
+    if (row == fxStop && r.getWidth() > 14.0f)
+    {
+        // a tape stop shows its slope
+        g.setColour (col::bg.interpolatedWith (c, 0.3f).withMultipliedAlpha (a));
         g.fillRoundedRectangle (r, 3.0f);
-        g.setColour (colour);
-        g.drawRoundedRectangle (r, 3.0f, 1.0f);
-        const float d = r.getWidth() * 0.16f;
-        for (auto [fx, fy] : { std::pair { 0.28f, 0.28f }, { 0.72f, 0.28f }, { 0.5f, 0.5f }, { 0.28f, 0.72f }, { 0.72f, 0.72f } })
-            g.fillEllipse (r.getX() + r.getWidth() * fx - d * 0.5f, r.getY() + r.getHeight() * fy - d * 0.5f, d, d);
+        const float k = std::exp2 ((proc.getPlain ("stop_curve") / 100.0f - 0.5f) * 4.0f);
+        juce::Path slope, fill;
+        const auto in = r.reduced (3.0f, 3.0f);
+        for (int i = 0; i <= 24; ++i)
+        {
+            const float f = (float) i / 24.0f;
+            const float sp = 1.0f - std::pow (f, k);
+            const juce::Point<float> pt (in.getX() + in.getWidth() * f, in.getBottom() - in.getHeight() * sp);
+            if (i == 0) { slope.startNewSubPath (pt); fill.startNewSubPath (in.getX(), in.getBottom()); fill.lineTo (pt); }
+            else { slope.lineTo (pt); fill.lineTo (pt); }
+        }
+        fill.lineTo (in.getRight(), in.getBottom());
+        fill.closeSubPath();
+        g.setColour (col::bg.interpolatedWith (c, 0.55f).withMultipliedAlpha (a));
+        g.fillPath (fill);
+        g.setColour (c.withMultipliedAlpha (a));
+        g.strokePath (slope, juce::PathStrokeType (1.6f));
+        g.drawRoundedRectangle (r, 3.0f, on ? 2.0f : 1.0f);
+        if (r.getWidth() > 64.0f) text (g, r.getX() + 6.0f, r.getY() + 3.0f, "TAPE STOP", col::ink.withMultipliedAlpha (a), 7.0f, W::bold, -1, 0.8f);
         return;
     }
-    g.setColour (over ? colour.withAlpha (0.3f) : juce::Colours::transparentBlack);
-    g.fillEllipse (r);
-    g.setColour (colour);
-    g.drawEllipse (r, 1.2f);
-    const float d = 2.2f;
-    for (int i = -1; i <= 1; ++i)
-        g.fillEllipse (r.getCentreX() + (float) i * 3.6f - d * 0.5f, r.getCentreY() - d * 0.5f, d, d);
+    g.setColour (c.withMultipliedAlpha (a));
+    g.fillRoundedRectangle (r, 3.0f);
+    if (on)
+    {
+        g.setColour (juce::Colours::white.withAlpha (0.85f));
+        g.drawRoundedRectangle (r, 3.0f, 1.4f);
+    }
+    if (r.getWidth() > 64.0f) text (g, r.getX() + 5.0f, r.getY() + 3.0f, fxName (row), col::onInk.withMultipliedAlpha (a), 7.0f, W::bold, -1, 0.6f);
 }
 
-PerformPad::PerformPad (GlisAudioProcessor& p, int m)
-    : Learnable (*this, moveId (m)), proc (p), move (m), hold (p.apvts, holdId (m)),
-      dots (moveColour (m), false), dice (moveColour (m), true)
+void SequencerPanel::paint (juce::Graphics& g)
 {
-    setTooltip (def (moveId (m)).tip);
-    setMouseCursor (juce::MouseCursor::PointingHandCursor);
-    hold.fontSize = 8.5f;
-    hold.big = true;
-    hold.setTooltip (def (holdId (m)).tip);
-    addAndMakeVisible (hold);
-    dots.setTooltip (m == 5 ? "GLITCH's own settings: mode, chaos, range, rate, accel, spread and the frequency jump."
-                            : "This pad's menu: its row in PADS, MIDI learn and the pad key.");
-    dots.onClick = [this] { if (move == 5 && onSettings) onSettings(); else menu(); };
-    addAndMakeVisible (dots);
-    if (m == 5)
+    drawPanel (g, getLocalBounds().toFloat());
+    titleRow (g, "SEQUENCER", "paint blocks to fire an effect, they play every time the pattern comes round", col::acc);
+    smallLabel (g, 620.0f, 11.0f, "GRID", 1, col::label);
+
+    const float cw = cellW();
+    const float gyEnd = rowY (kNumFx - 1) + rowH;
+
+    // ruler: bar numbers, and beats where there's room
+    const int bc = std::max (1, (int) std::lround (barCells));
+    const int beatCells = std::max (1, (int) std::lround (barCells / beatsPerBar));
+    for (int b = 0; b * bc < cells; ++b)
     {
-        dice.setTooltip ("NEW GLITCH: rolls a new pattern of jumps. With LOCK on, every glitch then plays this one.");
-        dice.onClick = [this] { proc.rollGlitch(); repaint(); };
+        const float x = xOf (b * bc);
+        if (bars <= 8 || b % 2 == 0)
+            text (g, x + 3.0f, gy0 - 14.0f, juce::String (b + 1), b == 0 ? col::acc : col::label, 8.5f, W::bold);
+        if ((float) beatCells * cw >= 40.0f)
+            for (int k = 1; k < beatsPerBar; ++k)
+                text (g, xOf (b * bc + k * beatCells) + 3.0f, gy0 - 13.0f, juce::String (b + 1) + "." + juce::String (k + 1), col::faint, 7.5f, W::medium);
+    }
+
+    // the two groups' backgrounds and grid lines
+    const int gc = grid();
+    for (auto [a, z] : { std::pair { 0, kNumTimeFx }, { kNumTimeFx, kNumFx } })
+    {
+        const float top = rowY (a), bot = rowY (z - 1) + rowH;
+        g.setColour (juce::Colour (15, 15, 20));
+        g.fillRoundedRectangle (gx0, top, gx1 - gx0, bot - top, 3.0f);
+        const int step = (float) gc * cw >= 5.0f ? gc : ((float) beatCells * cw >= 5.0f ? beatCells : bc);
+        for (int k = 0; k <= cells; k += step)
+        {
+            const juce::Colour lc = (k % bc == 0) ? juce::Colour (52, 54, 68) : (k % beatCells == 0 ? juce::Colour (36, 38, 48) : juce::Colour (25, 26, 33));
+            g.setColour (lc);
+            g.drawVerticalLine ((int) std::lround (xOf (k)), top, bot);
+        }
+        g.setColour (juce::Colour (29, 30, 38));
+        for (int r = a + 1; r < z; ++r) g.drawHorizontalLine ((int) std::lround (rowY (r)), gx0, gx1);
+    }
+
+    // row names; the colour bar mutes the row
+    for (int r = 0; r < kNumFx; ++r)
+    {
+        const bool muted = shown.isMuted (r);
+        const bool on = (active >> r & 1) != 0;
+        const auto c = fxColour (r);
+        const float y = rowY (r);
+        const juce::Rectangle<float> bar (12.0f, y + 2.0f, 4.0f, rowH - 4.0f);
+        if (muted)
+        {
+            g.setColour (c.withAlpha (0.9f));
+            g.drawRoundedRectangle (bar.expanded (0.5f), 2.0f, 1.0f);
+        }
+        else
+        {
+            g.setColour (c);
+            g.fillRoundedRectangle (bar, 2.0f);
+        }
+        if (on && ! muted)
+        {
+            g.setColour (c.withAlpha (0.14f));
+            g.fillRoundedRectangle (8.0f, y + 1.0f, gx0 - 14.0f, rowH - 2.0f, 4.0f);
+        }
+        const float tx = text (g, 24.0f, y + 4.5f, fxName (r), muted ? col::faint : (on ? c.brighter (0.3f) : col::ink), 9.0f, W::bold, -1, 0.6f);
+        if (muted) text (g, tx + 6.0f, y + 6.0f, "MUTED", col::faint, 6.5f, W::bold, -1, 1.0f);
+        if (r == hoverRow && drag == Drag::none)
+        {
+            g.setColour (col::acc.withAlpha (0.05f));
+            g.fillRect (gx0, y, gx1 - gx0, rowH);
+        }
+    }
+
+    // blocks
+    for (int r = 0; r < kNumFx; ++r)
+        for (auto [f, l] : shown.blocksOf (r)) drawBlock (g, r, f, l, shown.isMuted (r));
+
+    // play position
+    if (phase >= 0.0f)
+    {
+        const float x = gx0 + phase * (gx1 - gx0);
+        g.setColour (col::ink);
+        g.drawLine (x, gy0 - 4.0f, x, gyEnd, 1.2f);
+        juce::Path tri;
+        tri.addTriangle (x - 4.0f, gy0 - 7.0f, x + 4.0f, gy0 - 7.0f, x, gy0 - 1.0f);
+        g.fillPath (tri);
+    }
+
+    // help lines
+    text (g, gx0, gyEnd + 8.0f, "click or drag to paint, right-click to erase, drag a block's edge to make it longer", col::muted, 8.5f, W::regular);
+    text (g, gx1, gyEnd + 8.0f, "click a colour bar to mute that row", col::muted, 8.5f, W::regular, 1);
+}
+
+void SequencerPanel::mouseMove (const juce::MouseEvent& e)
+{
+    const int r = rowAt (e.position.y);
+    if (r != hoverRow) { hoverRow = r; repaint(); }
+    if (r < 0) { setMouseCursor (juce::MouseCursor::NormalCursor); return; }
+    if (e.position.x < gx0) { setMouseCursor (juce::MouseCursor::PointingHandCursor); return; }
+    int f = 0, l = 0;
+    const auto d = edgeAt (r, e.position.x, f, l);
+    setMouseCursor (d == Drag::resizeLeft || d == Drag::resizeRight ? juce::MouseCursor::LeftRightResizeCursor
+                    : d == Drag::move ? juce::MouseCursor::DraggingHandCursor : juce::MouseCursor::CrosshairCursor);
+}
+
+void SequencerPanel::mouseExit (const juce::MouseEvent&)
+{
+    if (hoverRow >= 0) { hoverRow = -1; repaint(); }
+}
+
+juce::String SequencerPanel::getTooltip()
+{
+    const auto pos = getMouseXYRelative().toFloat();
+    const int r = rowAt (pos.y);
+    if (r < 0 || pos.x > gx1) return {};
+    if (pos.x < gx0)
+        return juce::String (fxName (r)) + ": " + fxLine (r) + ". Click its colour bar to " + (shown.isMuted (r) ? "unmute" : "mute") + " the row.";
+    return {};
+}
+
+void SequencerPanel::mouseDown (const juce::MouseEvent& e)
+{
+    drag = Drag::none;
+    const int r = rowAt (e.position.y);
+    if (r < 0 || e.position.x > gx1 + 2.0f) return;
+    if (e.position.x < gx0)
+    {
+        if (! e.mods.isPopupMenu() && e.position.x < 22.0f + 80.0f) proc.toggleRowMute (r);
+        return;
+    }
+    startBlocks = proc.getBlocks();
+    dragRow = r;
+    proc.beginEdit();
+    const int c = cellAt (e.position.x);
+    if (e.mods.isPopupMenu())
+    {
+        drag = Drag::erase;
+        mouseDrag (e);
+        return;
+    }
+    int f = 0, l = 0;
+    const auto d = edgeAt (r, e.position.x, f, l);
+    if (d != Drag::none)
+    {
+        drag = d;
+        dragFirst = f;
+        dragLen = l;
+        grabOffset = c - f;
+        return;
+    }
+    const int g = grid();
+    drag = Drag::paint;
+    anchor = (c / g) * g;
+    mouseDrag (e);
+}
+
+void SequencerPanel::mouseDrag (const juce::MouseEvent& e)
+{
+    if (drag == Drag::none) return;
+    const int g = grid();
+    const float cellPos = (e.position.x - gx0) / cellW();
+    const int c = cellAt (e.position.x);
+    auto b = startBlocks;
+    switch (drag)
+    {
+        case Drag::paint:
+        {
+            const int cur = (c / g) * g;
+            const int from = std::min (anchor, cur), to = std::min (cells, std::max (anchor, cur) + g);
+            b.addBlock (dragRow, from, std::max (1, to - from));
+            break;
+        }
+        case Drag::erase:
+        {
+            b = proc.getBlocks();
+            const int r = rowAt (e.position.y);
+            int f = 0, l = 0;
+            if (r >= 0 && e.position.x >= gx0 && e.position.x < gx1 && b.blockAt (r, c, f, l)) b.eraseRange (r, f, l);
+            break;
+        }
+        case Drag::move:
+        {
+            const int nf = juce::jlimit (0, std::max (0, cells - dragLen), snap ((float) (c - grabOffset)));
+            b.eraseRange (dragRow, dragFirst, dragLen);
+            b.addBlock (dragRow, nf, dragLen);
+            break;
+        }
+        case Drag::resizeRight:
+        {
+            const int end = std::max (dragFirst + std::min (g, dragLen), snap (cellPos));
+            b.eraseRange (dragRow, dragFirst, dragLen);
+            b.addBlock (dragRow, dragFirst, std::min (cells, end) - dragFirst);
+            break;
+        }
+        case Drag::resizeLeft:
+        {
+            const int last = dragFirst + dragLen;
+            const int nf = std::min (last - std::min (g, dragLen), snap (cellPos));
+            b.eraseRange (dragRow, dragFirst, dragLen);
+            b.addBlock (dragRow, std::max (0, nf), last - std::max (0, nf));
+            break;
+        }
+        case Drag::none: break;
+    }
+    proc.setBlocks (b);
+    update();
+}
+
+void SequencerPanel::mouseUp (const juce::MouseEvent&)
+{
+    if (drag != Drag::none) proc.endEdit();
+    drag = Drag::none;
+}
+
+// ============================================================================ PadTile
+void PadTile::Dots::paintButton (juce::Graphics& g, bool over, bool)
+{
+    const auto r = getLocalBounds().toFloat().reduced (1.0f);
+    g.setColour (col::panel.interpolatedWith (colour, open ? 0.55f : (over ? 0.35f : 0.18f)));
+    g.fillEllipse (r);
+    g.setColour (open || over ? colour : col::panel.interpolatedWith (colour, 0.6f));
+    g.drawEllipse (r, 1.0f);
+    g.setColour (col::ink);
+    const float d = 2.2f;
+    for (int i = -1; i <= 1; ++i)
+        g.fillEllipse (r.getCentreX() + (float) i * 3.5f - d * 0.5f, r.getCentreY() - d * 0.5f, d, d);
+}
+
+PadTile::PadTile (GlisAudioProcessor& p, int e)
+    : Learnable (*this, fxPadId (e)), fx (e), proc (p), dots (fxColour (e)), dice (fxColour (e))
+{
+    setTooltip (juce::String (def (fxPadId (e)).tip) + " Right-click for MIDI learn.");
+    setMouseCursor (juce::MouseCursor::PointingHandCursor);
+    dots.setTooltip (juce::String (fxName (e)) + "'s settings. They shape its pad and every " + fxName (e) + " block you paint.");
+    dots.onClick = [this] { if (onSettings) onSettings(); };
+    addAndMakeVisible (dots);
+    if (e == fxGlitch || e == fxShuffle)
+    {
+        dice.setTooltip (e == fxGlitch ? "NEW GLITCH: rolls new jumps and switches LOCK on, so every glitch plays this one."
+                                       : "NEW SHUFFLE: deals a new order and switches LOCK on, so every shuffle plays this one.");
+        dice.onClick = [this] { if (fx == fxGlitch) proc.rollGlitch(); else proc.rollShuffle(); };
         addAndMakeVisible (dice);
     }
 }
 
-void PerformPad::menu()
+void PadTile::resized()
 {
-    juce::PopupMenu m;
-    m.addSectionHeader (moveName (move));
-    m.addItem (1, "Show its row in PADS (FULL)");
-    m.addItem (2, "MIDI learn: turn a knob or press a button to play this pad");
-    m.addItem (3, "Learn the pad key: play the key you want for SPINBACK");
-    if (move == 5) m.addItem (4, "GLITCH settings...");
-    juce::Component::SafePointer<PerformPad> safe (this);
-    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&dots), [safe] (int r)
+    dots.setBounds (getWidth() - 25, 7, 17, 17);
+    dice.setBounds (getWidth() - 47, 8, 15, 15);
+}
+
+juce::String PadTile::valueText() const
+{
+    auto txt = [this] (const char* id) { return proc.apvts.getParameter (id)->getCurrentValueAsText().toUpperCase(); };
+    switch (fx)
     {
-        if (safe == nullptr) return;
-        if (r == 1 && safe->onShowRow) safe->onShowRow();
-        if (r == 2) safe->proc.learnFor (moveId (safe->move));
-        if (r == 3) safe->proc.learnPadKey (true);
-        if (r == 4 && safe->onSettings) safe->onSettings();
-    });
+        case fxStop:    return "LENGTH " + txt ("stop_len");
+        case fxSpin:    return "SPEED " + txt ("spin_speed");
+        case fxHalf:    return "SPEED " + txt ("half_speed") + (proc.getPlain ("half_key") > 0.5f ? "  KEEP KEY" : "");
+        case fxRev:     return "SLICE " + txt ("rev_slice");
+        case fxStretch: return "AMOUNT " + txt ("str_amount");
+        case fxFreeze:  return txt ("frz_hold");
+        case fxRepeat:  return "SLICE " + txt ("rep_slice");
+        case fxShuffle: return "SLICE " + txt ("shf_slice") + (proc.getPlain ("shf_lock") > 0.5f ? "  LOCKED" : "");
+        case fxScratch: return txt ("scr_move");
+        case fxGlitch:  return txt ("gl_mode") + (proc.getPlain ("gl_lock") > 0.5f ? "  LOCKED" : "");
+        case fxCrush:   return txt ("cr_bits");
+        default: return {};
+    }
 }
 
-void PerformPad::resized()
-{
-    const int w = getWidth(), h = getHeight();
-    dots.setBounds (w - 22, 6, 16, 16);
-    dice.setBounds (move == 5 ? (simple ? 10 : w - 42) : 0, move == 5 ? (simple ? h - 52 : 6) : 0, 16, 16);
-    hold.setBounds (w - 62, h - 26, 54, 19);
-}
-
-void PerformPad::mouseDown (const juce::MouseEvent& e)
+void PadTile::mouseDown (const juce::MouseEvent& e)
 {
     if (e.mods.isPopupMenu())
     {
-        if (Learnable::host() != nullptr) Learnable::host()->learnMenu (moveId (move), *this);
+        if (Learnable::host() != nullptr) Learnable::host()->learnMenu (fxPadId (fx), *this);
         return;
     }
     down = true;
-    proc.padPress (move, true);
+    proc.padPress (fx, true);
     repaint();
 }
 
-void PerformPad::mouseUp (const juce::MouseEvent& e)
+void PadTile::mouseUp (const juce::MouseEvent& e)
 {
     if (e.mods.isPopupMenu() || ! down) return;
     down = false;
-    proc.padPress (move, false);
+    proc.padPress (fx, false);
     repaint();
 }
 
-void PerformPad::update (int k, bool s)
+void PadTile::update()
 {
     auto& e = proc.getEngine();
-    const bool on = ((e.movesActive.load() >> move) & 1) != 0;
-    const bool wait = ((e.movesWaiting.load() >> move) & 1) != 0;
-    const bool h = proc.getPlain (moveId (move)) > 0.5f;
-    pulse = wait ? std::fmod (pulse + 0.18f, juce::MathConstants<float>::twoPi) : 0.0f;
-    if (s != simple) { simple = s; resized(); repaint(); }
-    if (on != lit || wait != waiting || h != held || k != key || wait)
+    const bool on = ((e.fxActive.load() >> fx) & 1) != 0;
+    const bool pad = ((e.padsActive.load() >> fx) & 1) != 0;
+    const bool wait = ((e.padsWaiting.load() >> fx) & 1) != 0;
+    const bool lat = proc.getPlain ("latch") > 0.5f && proc.getPlain (fxPadId (fx)) > 0.5f;
+    pulse = wait ? std::fmod (pulse + 0.2f, juce::MathConstants<float>::twoPi) : 0.0f;
+    const auto v = valueText();
+    if (on != lit || pad != fromPad || wait != waiting || lat != latched || v != value || wait)
     {
-        lit = on; waiting = wait; held = h; key = k;
+        lit = on; fromPad = pad; waiting = wait; latched = lat; value = v;
         repaint();
     }
 }
 
-void PerformPad::paint (juce::Graphics& g)
+void PadTile::paint (juce::Graphics& g)
 {
-    auto r = getLocalBounds().toFloat().reduced (1.0f);
-    const bool hot = lit || down;
-    const auto mc = moveColour (move);
-    g.setColour (col::panel2.interpolatedWith (mc, hot ? 0.32f : (waiting ? 0.12f + 0.1f * std::sin (pulse) : (held ? 0.18f : 0.09f))));
-    g.fillRoundedRectangle (r, 8.0f);
-    g.setColour (hot ? mc : (waiting || held ? mc.withAlpha (0.85f) : (isMouseOver() ? mc.withAlpha (0.65f) : mc.withAlpha (0.4f))));
-    g.drawRoundedRectangle (r, 8.0f, hot ? 2.0f : 1.0f);
-    const float x = 10.0f;
-    text (g, x, 9.0f, moveName (move), col::ink, simple ? 13.0f : 12.0f, W::extraBold, -1, 0.8f);
-    const juce::String sub = hot ? "playing" : (waiting ? "waiting for the beat" : (held ? "latched" : "hold to play"));
-    text (g, x, simple ? 28.0f : 26.0f, sub, hot || held ? mc : col::muted, 8.0f, W::regular);
-    text (g, r.getRight() - 10.0f, simple ? 32.0f : 28.0f, juce::String (noteName (key + move)).removeCharacters ("-0123456789"),
-          col::faint, 7.5f, W::regular, 1);
-    g.setColour (mc);
-    g.fillRoundedRectangle (x, simple ? 42.0f : 39.0f, 22.0f, 2.0f, 1.0f);
-    if (move == 5 && simple) text (g, 30.0f, r.getBottom() - 47.5f, "new glitch", col::label, 8.0f, W::regular);
-    smallLabel (g, x, r.getBottom() - 19.0f, "HOLD", -1, col::label);
+    const auto r = getLocalBounds().toFloat().reduced (1.0f);
+    const auto c = fxColour (fx);
+    const bool hot = fromPad || down;
+    const float fill = hot ? 0.42f : (lit ? 0.24f : (waiting ? 0.12f + 0.1f * std::sin (pulse) : (latched ? 0.2f : 0.1f)));
+    g.setColour (col::panel.interpolatedWith (c, fill));
+    g.fillRoundedRectangle (r, 7.0f);
+    const bool edge = hot || dots.open || latched;
+    g.setColour (edge ? c : col::panel.interpolatedWith (c, isMouseOver() || lit ? 0.75f : 0.45f));
+    g.drawRoundedRectangle (r, 7.0f, edge ? 2.0f : 1.0f);
+    text (g, 11.0f, 8.0f, fxName (fx), col::ink, 11.0f, W::extraBold, -1, 1.0f);
+    g.setColour (c);
+    g.fillRoundedRectangle (11.0f, 27.0f, 24.0f, 2.0f, 1.0f);
+    const juce::String sub = hot ? "playing" : (waiting ? "waiting for the beat" : (latched ? "latched" : (lit ? "playing a block" : "hold to play")));
+    text (g, 11.0f, 33.0f, sub, hot || lit || latched ? col::label : col::muted, 8.5f, W::regular);
+    const juce::Rectangle<float> strip (8.0f, r.getBottom() - 17.0f, r.getWidth() - 14.0f, 13.0f);
+    g.setColour (juce::Colours::black.withAlpha (0.28f));
+    g.fillRoundedRectangle (strip, 3.0f);
+    text (g, strip.getCentreX(), strip.getY() + 1.5f, value, col::label, 7.5f, W::bold, 0, 1.0f);
 }
 
-// ============================================================================ GlitchCard
-GlitchCard::GlitchCard (GlisAudioProcessor& p)
-    : proc (p), mode (p.apvts, "gl_mode", { "CLASSIC", "JUMP", "SWEEP UP", "SWEEP DOWN" }), lock (p.apvts, "gl_lock", "LOCK"),
-      chaos (p.apvts, "gl_chaos", "CHAOS"), range (p.apvts, "gl_range", "RANGE"), rate (p.apvts, "gl_rate", "RATE"),
-      accel (p.apvts, "gl_accel", "ACCEL"), spread (p.apvts, "gl_spread", "SPREAD")
+// ============================================================================ PadCard
+namespace
 {
-    setSize (440, 208);
-    mode.setFontSize (8.5f);
-    for (auto* b : mode.buttons) b->getProperties().set ("radius", 9.0);
-    for (int i = 0; i < 4; ++i) mode.buttons[i]->setTooltip (def ("gl_mode").tip);
-    addAndMakeVisible (mode);
-    styleChip (dice, 8.5f);
-    dice.setTooltip ("NEW: rolls a new seed, a new pattern of jumps.");
-    dice.onClick = [this] { proc.rollGlitch(); repaint(); };
-    addAndMakeVisible (dice);
-    lock.getProperties().set ("fontSize", 8.0f);
-    addAndMakeVisible (lock);
-    for (auto* k : { &chaos, &range, &rate, &accel, &spread })
+struct CardSpec
+{
+    const char* chipsId; const char* chipsLabel; std::vector<const char*> chipLabels;
+    const char* extraId; std::vector<const char*> extraLabels;
+    bool dice; const char* lockId; const char* seedId;
+    std::vector<std::pair<const char*, const char*>> knobs;
+    bool freqBar, graph;
+    const char* note;
+};
+
+const CardSpec& cardSpec (int fx)
+{
+    static const CardSpec specs[] = {
+        { "stop_len", "LENGTH", { "1/8", "1/4", "1/2", "1 BAR", "2 BARS" }, nullptr, {}, false, nullptr, nullptr,
+          { { "stop_curve", "CURVE" }, { "stop_pitch", "PITCH" }, { "stop_start", "START UP" }, { "stop_wobble", "WOBBLE" } }, false, true,
+          "START UP speeds the tape back up when the block or pad ends" },
+        { "spin_len", "LENGTH", { "1/8", "1/4", "1/2", "1 BAR" }, nullptr, {}, false, nullptr, nullptr,
+          { { "spin_speed", "SPEED" }, { "spin_curve", "CURVE" }, { "spin_blur", "BLUR" } }, false, false,
+          "SPEED: how fast the hand pulls the record back" },
+        { "half_speed", "SPEED", { "1/2", "1/3", "1/4", "2x" }, "half_key", { "TAPE", "KEEP KEY" }, false, nullptr, nullptr,
+          { { "half_glide", "GLIDE IN" }, { "half_smooth", "SMOOTH" }, { "half_tone", "TONE" } }, false, false,
+          "TAPE gets lower as it slows, KEEP KEY stays in key" },
+        { "rev_slice", "SLICE", { "1/16", "1/8", "1/4", "1/2", "1 BAR" }, nullptr, {}, false, nullptr, nullptr,
+          { { "rev_fade", "FADE" }, { "rev_pitch", "PITCH" }, { "rev_tail", "TAIL" } }, false, false,
+          "TAIL lets the backwards sound ring past the block" },
+        { "str_amount", "AMOUNT", { "2x", "4x", "8x", "16x" }, nullptr, {}, false, nullptr, nullptr,
+          { { "str_grain", "GRAIN" }, { "str_smear", "SMEAR" }, { "str_spread", "SPREAD" } }, false, false,
+          "smears the slice out, the pitch stays put" },
+        { "frz_hold", "HOLD", { "BUZZ", "DRONE" }, nullptr, {}, false, nullptr, nullptr,
+          { { "frz_size", "SIZE" }, { "frz_drift", "DRIFT" }, { "frz_tone", "TONE" }, { "frz_fade", "FADE IN" } }, false, false,
+          "BUZZ is short and gritty, DRONE is smooth and wide" },
+        { "rep_slice", "SLICE", { "1/4", "1/8", "1/16", "1/32", "1/64" }, nullptr, {}, false, nullptr, nullptr,
+          { { "rep_decay", "DECAY" }, { "rep_pitch", "PITCH STEP" }, { "rep_ramp", "RAMP" }, { "rep_gate", "GATE" } }, false, false,
+          "RAMP speeds the repeats up, GATE cuts each one short" },
+        { "shf_slice", "SLICE", { "1/8", "1/16", "1/32" }, nullptr, {}, true, "shf_lock", "shf_seed",
+          { { "shf_amount", "AMOUNT" }, { "shf_back", "BACKWARDS" }, { "shf_skip", "SKIP" } }, false, false,
+          "the dice deals a new order and locks it, so every loop plays it" },
+        { "scr_move", "MOVE", { "BACK & FORTH", "CHIRP", "CUTS" }, nullptr, {}, false, nullptr, nullptr,
+          { { "scr_rate", "RATE" }, { "scr_depth", "DEPTH" }, { "scr_fader", "FADER" } }, false, false,
+          "FADER cuts the sound on the pull back, like a DJ" },
+        { "gl_mode", "MODE", { "CLASSIC", "JUMP", "SWEEP UP", "SWEEP DOWN" }, nullptr, {}, true, "gl_lock", "gl_seed",
+          { { "gl_chaos", "CHAOS" }, { "gl_range", "RANGE" }, { "gl_rate", "RATE" }, { "gl_accel", "ACCEL" }, { "gl_spread", "SPREAD" } }, true, false,
+          nullptr },
+        { "cr_burst", "BURST", { "1/32", "1/16", "1/8", "1/4" }, nullptr, {}, false, nullptr, nullptr,
+          { { "cr_bits", "BITS" }, { "cr_rate", "RATE" }, { "cr_drive", "DRIVE" }, { "cr_mix", "MIX" } }, false, false,
+          "short bursts of crunch, the rest stays clean" } };
+    return specs[juce::jlimit (0, kNumFx - 1, fx)];
+}
+
+constexpr int kCardW = 452, kChipsY = 38, kKnobsY = 68, kKnobsH = 74;
+}
+
+PadCard::PadCard (GlisAudioProcessor& p, int e)
+    : fx (e), proc (p), colour (fxColour (e))
+{
+    const auto& s = cardSpec (e);
+    juce::StringArray labels;
+    for (auto* l : s.chipLabels) labels.add (l);
+    chips = std::make_unique<ChoiceChips> (p.apvts, s.chipsId, labels);
+    chipsLabel = s.chipsLabel;
+    chips->setFontSize (8.5f);
+    chips->gap = 5;
+    for (auto* b : chips->buttons) { b->getProperties().set ("radius", 9.0); setFill (*b, colour); }
+    addAndMakeVisible (*chips);
+    if (s.extraId != nullptr)
     {
-        setArc (k->slider, col::fxGlch);
-        k->titleSize = 7.5f; k->valueSize = 9.0f; k->titleH = 13; k->valueH = 14;
-        addAndMakeVisible (k);
+        juce::StringArray el;
+        for (auto* l : s.extraLabels) el.add (l);
+        extra = std::make_unique<ChoiceChips> (p.apvts, s.extraId, el);
+        extra->setFontSize (8.5f);
+        extra->gap = 5;
+        for (auto* b : extra->buttons) { b->getProperties().set ("radius", 9.0); setFill (*b, colour); }
+        addAndMakeVisible (*extra);
     }
-    range.format = [] (float v) { return juce::String (juce::CharPointer_UTF8 ("\xc2\xb1")) + juce::String (v, 1) + " oct"; };
-    setMouseCursor (juce::MouseCursor::NormalCursor);
+    if (s.dice)
+    {
+        dice = std::make_unique<DiceButton> (colour);
+        dice->setTooltip (e == fxGlitch ? "NEW: rolls new jumps and switches LOCK on, so you hear it every time."
+                                        : "NEW: deals a new order and switches LOCK on, so you hear it every time.");
+        dice->onClick = [this] { if (fx == fxGlitch) proc.rollGlitch(); else proc.rollShuffle(); repaint(); };
+        addAndMakeVisible (*dice);
+        lock = std::make_unique<ParamToggle> (p.apvts, s.lockId, "LOCK");
+        lock->getProperties().set ("fontSize", 8.0f);
+        lock->getProperties().set ("radius", 9.0);
+        setFill (*lock, colour);
+        addAndMakeVisible (*lock);
+        seedId = s.seedId;
+    }
+    for (auto [id, title] : s.knobs)
+    {
+        auto* k = knobs.add (new Knob (p.apvts, id, title));
+        setArc (k->slider, colour);
+        k->titleSize = 7.5f; k->valueSize = 9.0f; k->titleH = 14; k->valueH = 15;
+        addAndMakeVisible (k);
+        if (juce::String (id) == "gl_range")
+            k->format = [] (float v) { return juce::String (juce::CharPointer_UTF8 ("\xc2\xb1")) + juce::String (v, 1) + " oct"; };
+    }
+    freqBar = s.freqBar;
+    graph = s.graph;
+    note = s.note != nullptr ? s.note : "";
+
+    int h = kKnobsY + kKnobsH + 6;
+    if (freqBar) h += 40;
+    if (graph) h += 82;
+    if (note.isNotEmpty()) h += 18;
+    setSize (kCardW, h);
+
+    // repaint when anything the card draws by hand changes
+    if (graph) watchIds = { "stop_curve", "stop_pitch", "stop_start", "stop_len", "stop_wobble" };
+    if (freqBar) watchIds = { "gl_lo", "gl_hi" };
+    if (! seedId.empty()) watchIds.push_back (seedId);
+    watched.assign (watchIds.size(), -1.0e9f);
     ticker.f = [this]
     {
-        const int s = (int) std::lround (proc.getPlain ("gl_seed"));
-        const float lo = proc.getPlain ("gl_lo"), hi = proc.getPlain ("gl_hi");
-        if (s != seedShown || lo != loShown || hi != hiShown) { seedShown = s; loShown = lo; hiShown = hi; repaint(); }
+        bool changed = false;
+        for (size_t i = 0; i < watchIds.size(); ++i)
+        {
+            const float v = proc.getPlain (watchIds[i]);
+            if (std::abs (v - watched[i]) > 1.0e-6f) { watched[i] = v; changed = true; }
+        }
+        if (changed) repaint();
     };
     ticker.startTimerHz (20);
 }
 
-GlitchCard::~GlitchCard() { ticker.stopTimer(); }
+PadCard::~PadCard() { ticker.stopTimer(); }
 
-void GlitchCard::resized()
+void PadCard::resized()
 {
-    mode.setBounds (56, 34, 250, 20);
-    dice.setBounds (316, 34, 40, 20);
-    lock.setBounds (392, 34, 40, 20);
-    Knob* ks[] = { &chaos, &range, &rate, &accel, &spread };
-    for (int i = 0; i < 5; ++i) ks[i]->setBounds (12 + i * 84, 62, 80, 82);
+    const auto f = LnF::inter (W::bold, 7.5f, 1.2f);
+    const int lx = 14 + (int) juce::GlyphArrangement::getStringWidth (f, chipsLabel) + 10;
+    int cw = 0;
+    for (auto* b : chips->buttons) cw += std::max (34, (int) juce::GlyphArrangement::getStringWidth (LnF::inter (W::medium, 8.5f), b->getButtonText()) + 18) + chips->gap;
+    chips->setBounds (lx, kChipsY, cw - chips->gap, 19);
+    if (extra != nullptr) extra->setBounds (getWidth() - 14 - 132, kChipsY, 132, 19);
+    if (dice != nullptr)
+    {
+        lock->setBounds (getWidth() - 14 - 46, 8, 46, 19);
+        dice->setBounds (getWidth() - 14 - 46 - 26, 9, 17, 17);
+    }
+    const int n = knobs.size();
+    const float span = (float) (getWidth() - 28) / (float) std::max (1, n);
+    for (int i = 0; i < n; ++i)
+        knobs[i]->setBounds ((int) (14.0f + span * (float) i + span * 0.5f) - 42, kKnobsY, 84, kKnobsH);
 }
 
-float GlitchCard::freqToX (float hz) const
+juce::Rectangle<float> PadCard::barArea() const { return { 104.0f, (float) (kKnobsY + kKnobsH + 18), (float) getWidth() - 128.0f, 8.0f }; }
+juce::Rectangle<float> PadCard::graphArea() const { return { 14.0f, (float) (kKnobsY + kKnobsH + 4), (float) getWidth() - 28.0f, 74.0f }; }
+
+float PadCard::freqToX (float hz) const
 {
     const auto b = barArea();
     return b.getX() + b.getWidth() * (float) (std::log (juce::jlimit (20.0f, 20000.0f, hz) / 20.0f) / std::log (1000.0f));
 }
 
-float GlitchCard::xToFreq (float x) const
+float PadCard::xToFreq (float x) const
 {
     const auto b = barArea();
     const float t = juce::jlimit (0.0f, 1.0f, (x - b.getX()) / b.getWidth());
     return 20.0f * std::pow (1000.0f, t);
 }
 
-void GlitchCard::mouseDown (const juce::MouseEvent& e)
+void PadCard::mouseDown (const juce::MouseEvent& e)
 {
-    const auto b = barArea().expanded (8.0f, 10.0f);
-    if (! b.contains (e.position)) return;
+    if (! freqBar || ! barArea().expanded (8.0f, 10.0f).contains (e.position)) return;
     const float xl = freqToX (proc.getPlain ("gl_lo")), xh = freqToX (proc.getPlain ("gl_hi"));
     dragThumb = std::abs (e.position.x - xl) <= std::abs (e.position.x - xh) ? 0 : 1;
     proc.beginEdit();
     mouseDrag (e);
 }
 
-void GlitchCard::mouseDrag (const juce::MouseEvent& e)
+void PadCard::mouseDrag (const juce::MouseEvent& e)
 {
     if (dragThumb < 0) return;
-    float f = xToFreq (e.position.x);
+    const float f = xToFreq (e.position.x);
     if (dragThumb == 0) proc.setParamPlain ("gl_lo", std::min (f, proc.getPlain ("gl_hi")));
     else proc.setParamPlain ("gl_hi", std::max (f, proc.getPlain ("gl_lo")));
     repaint();
 }
 
-void GlitchCard::mouseUp (const juce::MouseEvent&)
+void PadCard::mouseUp (const juce::MouseEvent&)
 {
     if (dragThumb >= 0) proc.endEdit();
     dragThumb = -1;
 }
 
-void GlitchCard::paint (juce::Graphics& g)
+void PadCard::paintStopGraph (juce::Graphics& g, juce::Rectangle<float> a) const
 {
-    g.setColour (col::fxGlch);
-    g.fillEllipse (12.0f, 13.0f, 6.0f, 6.0f);
-    text (g, 24.0f, 9.0f, "GLITCH", col::ink, 11.0f, W::extraBold, -1, 1.8f);
-    text (g, 100.0f, 11.0f, "its own settings, saved with your set", col::label, 8.0f, W::regular);
-    smallLabel (g, 12.0f, 39.0f, "MODE");
-    text (g, 362.0f, 39.0f, juce::String (seedShown), col::ink, 8.5f, W::bold);
-    const auto b = barArea();
-    smallLabel (g, 12.0f, b.getY() - 6.0f, "FREQ");
-    smallLabel (g, 12.0f, b.getY() + 4.0f, "JUMP");
-    g.setColour (col::track);
-    g.fillRoundedRectangle (b, 4.0f);
-    const float lo = proc.getPlain ("gl_lo"), hi = proc.getPlain ("gl_hi");
-    const float xl = freqToX (lo), xh = freqToX (hi);
-    g.setColour (col::fxGlch.withAlpha (0.55f));
-    g.fillRoundedRectangle (xl, b.getY(), std::max (1.0f, xh - xl), b.getHeight(), 4.0f);
-    for (float hz : { 100.0f, 1000.0f, 10000.0f })
-        text (g, freqToX (hz), b.getY() - 12.0f, hz >= 1000.0f ? juce::String ((int) (hz / 1000.0f)) + "k" : juce::String ((int) hz), col::faint, 6.5f, W::regular, 0);
-    auto fmt = [] (float hz) { return hz >= 1000.0f ? juce::String (hz / 1000.0f, hz < 10000.0f ? 1 : 0) + " kHz" : juce::String ((int) std::lround (hz)) + " Hz"; };
-    for (auto [x, v] : { std::pair { xl, lo }, { xh, hi } })
+    g.setColour (juce::Colour (15, 15, 20));
+    g.fillRoundedRectangle (a, 5.0f);
+    text (g, a.getX() + 8.0f, a.getY() + 5.0f, "tape speed", col::faint, 7.5f, W::medium);
+    const float k = std::exp2 ((proc.getPlain ("stop_curve") / 100.0f - 0.5f) * 4.0f);
+    const bool startUp = proc.getPlain ("stop_start") > 0.5f;
+    const float wob = proc.getPlain ("stop_wobble") / 100.0f;
+    const auto in = a.reduced (8.0f, 6.0f).withTrimmedTop (12.0f);
+    const float fallEnd = 0.72f, holdEnd = startUp ? 0.84f : 1.0f;
+    juce::Path pth;
+    for (int i = 0; i <= 120; ++i)
     {
-        g.setColour (col::fxGlch);
-        g.fillEllipse (x - 6.0f, b.getCentreY() - 6.0f, 12.0f, 12.0f);
-        g.setColour (juce::Colours::white);
-        g.drawEllipse (x - 6.0f, b.getCentreY() - 6.0f, 12.0f, 12.0f, 1.5f);
-        text (g, x, b.getBottom() + 6.0f, fmt (v), col::ink, 8.0f, W::medium, 0);
+        const float f = (float) i / 120.0f;
+        float v;
+        if (f < 0.08f) v = 1.0f;
+        else if (f < fallEnd)
+        {
+            const float x = (f - 0.08f) / (fallEnd - 0.08f);
+            v = (1.0f - std::pow (x, k)) * (1.0f + wob * 0.06f * std::sin (x * 40.0f));
+        }
+        else if (f < holdEnd) v = 0.0f;
+        else v = std::pow ((f - holdEnd) / (1.0f - holdEnd), 0.6f);
+        const juce::Point<float> pt (in.getX() + in.getWidth() * f, in.getBottom() - in.getHeight() * juce::jlimit (0.0f, 1.05f, v));
+        if (i == 0) pth.startNewSubPath (pt); else pth.lineTo (pt);
     }
-    const bool open = lo <= 21.0f && hi >= 19900.0f;
-    text (g, 12.0f, 192.0f, open ? "all the way open on both ends: no frequency jump" : "each slice jumps to a new spot between your low and high",
-          col::muted, 7.5f, W::regular);
+    g.setColour (colour);
+    g.strokePath (pth, juce::PathStrokeType (2.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+    text (g, in.getX() + in.getWidth() * 0.42f, in.getBottom() - 16.0f, "slows, pitch drops", col::muted, 7.5f, W::regular, 0);
+    if (startUp) text (g, in.getRight(), in.getBottom() - 16.0f, "START UP", col::muted, 7.5f, W::regular, 1);
 }
 
-// ============================================================================ PerformPanel
-PerformPanel::PerformPanel (GlisAudioProcessor& p)
-    : proc (p), latch (p.apvts, "latch", "LATCH"), quant (p.apvts, "quantise")
+void PadCard::paint (juce::Graphics& g)
 {
-    for (int m = 0; m < kNumMoves; ++m)
+    g.setColour (colour);
+    g.fillEllipse (14.0f, 13.0f, 7.0f, 7.0f);
+    const float x = text (g, 28.0f, 9.0f, fxName (fx), col::ink, 11.0f, W::extraBold, -1, 1.6f);
+    text (g, x + 10.0f, 10.5f, fxLine (fx), col::muted, 8.5f, W::regular);
+    smallLabel (g, 14.0f, (float) kChipsY + 5.0f, chipsLabel, -1, col::label);
+    if (! seedId.empty())
+        text (g, (float) getWidth() - 14.0f - 46.0f - 32.0f, 12.0f, "#" + juce::String ((int) std::lround (proc.getPlain (seedId))), col::label, 8.0f, W::bold, 1);
+
+    int y = kKnobsY + kKnobsH + 4;
+    if (graph) { paintStopGraph (g, graphArea()); y += 82; }
+    if (freqBar)
     {
-        auto* pad = pads.add (new PerformPad (p, m));
-        pad->onShowRow = [this, m] { if (onShowRow) onShowRow (m); };
-        if (m == 5) pad->onSettings = [this] { openGlitchCard(); };
+        const auto b = barArea();
+        smallLabel (g, 14.0f, b.getY() - 2.0f, "FREQ JUMP", -1, col::label);
+        g.setColour (col::track);
+        g.fillRoundedRectangle (b, 4.0f);
+        const float lo = proc.getPlain ("gl_lo"), hi = proc.getPlain ("gl_hi");
+        const float xl = freqToX (lo), xh = freqToX (hi);
+        g.setColour (colour.withAlpha (0.55f));
+        g.fillRoundedRectangle (xl, b.getY(), std::max (1.0f, xh - xl), b.getHeight(), 4.0f);
+        auto fmt = [] (float hz) { return hz >= 1000.0f ? juce::String (hz / 1000.0f, hz < 10000.0f ? 1 : 0) + " kHz" : juce::String ((int) std::lround (hz)) + " Hz"; };
+        for (auto [px, v] : { std::pair { xl, lo }, { xh, hi } })
+        {
+            g.setColour (colour);
+            g.fillEllipse (px - 6.0f, b.getCentreY() - 6.0f, 12.0f, 12.0f);
+            g.setColour (col::ink);
+            g.drawEllipse (px - 6.0f, b.getCentreY() - 6.0f, 12.0f, 12.0f, 1.3f);
+            text (g, px, b.getBottom() + 6.0f, fmt (v), col::label, 8.0f, W::medium, 0);
+        }
+        y += 40;
+    }
+    if (note.isNotEmpty()) text (g, 14.0f, (float) getHeight() - 17.0f, note, col::muted, 8.5f, W::regular);
+}
+
+// ============================================================================ PadsPanel
+juce::Rectangle<int> PadsPanel::tileArea (int slot)
+{
+    const int w = 149, h = 64, gap = 9;
+    const int r = slot / 6, c = slot % 6;
+    return { 14 + c * (w + gap), 32 + r * (h + 8), w, h };
+}
+
+PadsPanel::PadsPanel (GlisAudioProcessor& p)
+    : proc (p), latch (p.apvts, "latch", "LATCH"), quant (p.apvts, "quantise"),
+      lock ([&p] { return p.isLocked (1); }, [&p] (bool b) { p.setLocked (1, b); })
+{
+    for (int e = 0; e < kNumFx; ++e)
+    {
+        auto* pad = pads.add (new PadTile (p, e));
+        pad->onSettings = [this, e] { openCard (e); };
         addAndMakeVisible (pad);
     }
-    latch.getProperties().set ("fontSize", 8.5f);
+    latch.getProperties().set ("fontSize", 9.0f);
+    latch.getProperties().set ("radius", 9.0);
     latch.setTooltip (def ("latch").tip);
     quant.big = true;
+    quant.fontSize = 9.0f;
     quant.setTooltip (def ("quantise").tip);
-    styleChip (keys, 8.0f);
-    keys.setTooltip ("The pads play from these keys, in every octave. Click, then play the key you want for SPINBACK.");
-    keys.onClick = [this] { proc.learnPadKey (true); };
+    lock.setTooltip ("LOCK: RANDOMISE leaves the pads' settings alone while it's locked.");
     addAndMakeVisible (latch);
     addAndMakeVisible (quant);
-    addChildComponent (keys);
-}
-
-void PerformPanel::openGlitchCard()
-{
-    auto* parent = getParentComponent();
-    if (parent == nullptr) return;
-    auto* pad = pads[5];
-    const auto area = pad->getBounds().translated (getX(), getY());
-    auto& box = juce::CallOutBox::launchAsynchronously (std::make_unique<GlitchCard> (proc), area, parent);
-    box.getProperties().set ("edge", (juce::int64) col::fxGlch.getARGB());
-}
-
-void PerformPanel::resized()
-{
-    const int top = simple ? 10 : 8, h = getHeight() - (simple ? 20 : 16);
-    for (int m = 0; m < kNumMoves; ++m) pads[m]->setBounds (148 + m * 119, top, 111, h);
-    latch.setBounds (868, simple ? 22 : 18, 98, 20);
-    quant.setBounds (868, simple ? 62 : 60, 98, 20);
-    keys.setBounds (868, 100, 98, 20);
-    keys.setVisible (simple);
-}
-
-void PerformPanel::update()
-{
-    const int k = (int) std::lround (proc.getPlain ("move_key"));
-    for (auto* p : pads) p->update (k, simple);
-    juce::String ks = juce::String (noteName (k)).removeCharacters ("-0123456789") + " TO "
-                    + juce::String (noteName (k + kNumMoves - 1)).removeCharacters ("-0123456789");
-    const bool l = proc.isLearningKey();
-    if (l) ks = "PLAY A KEY...";
-    if (ks != shownKeys || l != keyLearn) { shownKeys = ks; keyLearn = l; keys.setButtonText (ks); repaint(); }
-
-    const int hits = proc.getNoteHits();
-    if (hits != hitsSeen)
-    {
-        hitsSeen = hits;
-        midiGlow = 1.0f;
-        const int n = proc.getLastNote();
-        lastNoteText = n >= 0 ? juce::String (noteName (n)) : juce::String();
-        repaint (0, getHeight() - 22, 144, 20);
-    }
-    else if (midiGlow > 0.0f)
-    {
-        midiGlow = std::max (0.0f, midiGlow - 0.06f);
-        repaint (0, getHeight() - 22, 144, 20);
-    }
-}
-
-void PerformPanel::paint (juce::Graphics& g)
-{
-    drawPanel (g, getLocalBounds().toFloat(), true, true);
-    text (g, 14.0f, 12.0f, "PERFORM", col::ink, 10.5f, W::extraBold, -1, 2.4f);
-    const juce::String help = simple ? "Hold a pad to play it over the pattern. Let go and it drops back on the beat. Every press records as automation."
-                                     : "Hold a pad, it lands on the beat. Every press records.";
-    g.setColour (col::label);
-    g.setFont (LnF::inter (W::regular, 8.0f));
-    g.drawFittedText (help, 14, 28, 124, simple ? 64 : 40, juce::Justification::topLeft, simple ? 5 : 3, 1.0f);
-    // MIDI in light
-    const float y = (float) getHeight() - 16.0f;
-    g.setColour (col::track);
-    g.fillEllipse (14.0f, y, 6.0f, 6.0f);
-    if (midiGlow > 0.0f || hitsSeen > 0)
-    {
-        g.setColour (col::blueHi.withAlpha (std::max (midiGlow, hitsSeen > 0 ? 0.25f : 0.0f)));
-        g.fillEllipse (14.0f, y, 6.0f, 6.0f);
-    }
-    text (g, 25.0f, y - 1.0f, hitsSeen > 0 ? "MIDI IN  " + lastNoteText : juce::String ("NO MIDI YET"), hitsSeen > 0 ? col::label : col::faint, 6.5f, W::bold, -1, 1.0f);
-    smallLabel (g, 917.0f, simple ? 10.0f : 6.0f, "PADS", 0);
-    smallLabel (g, 917.0f, simple ? 50.0f : 48.0f, "QUANT", 0);
-    if (simple) smallLabel (g, 917.0f, 88.0f, "KEYS", 0);
-}
-
-// ============================================================================ Switch
-Switch::Switch (APVTS& s, const std::string& paramId) : juce::Button (paramId), Learnable (*this, paramId), id (paramId)
-{
-    setClickingTogglesState (true);
-    attach = std::make_unique<APVTS::ButtonAttachment> (s, paramId, *this);
-    setTooltip (def (paramId).tip);
-    setMouseCursor (juce::MouseCursor::PointingHandCursor);
-}
-
-void Switch::paintButton (juce::Graphics& g, bool over, bool)
-{
-    const auto r = getLocalBounds().toFloat().reduced (1.0f);
-    const bool on = getToggleState();
-    if (on) { g.setGradientFill (col::orange (r)); g.fillRoundedRectangle (r, r.getHeight() * 0.5f); }
-    else
-    {
-        g.setColour (col::track);
-        g.fillRoundedRectangle (r, r.getHeight() * 0.5f);
-        g.setColour (over ? col::edge.brighter (0.5f) : col::edge);
-        g.drawRoundedRectangle (r, r.getHeight() * 0.5f, 1.0f);
-    }
-    const float d = r.getHeight() - 4.0f;
-    const float x = on ? r.getRight() - d - 2.0f : r.getX() + 2.0f;
-    g.setColour (juce::Colours::white.withAlpha (on ? 1.0f : 0.85f));
-    g.fillEllipse (x, r.getY() + 2.0f, d, d);
-}
-
-// ============================================================================ ColourPanel
-ColourPanel::Row::Row (GlisAudioProcessor& p, const std::string& on, const std::string& amt, juce::String t, juce::String s)
-    : sw (p.apvts, on), knob (p.apvts, amt), title (std::move (t)), sub (std::move (s))
-{
-    knob.showTitle = false;
-    knob.showValue = false;
-}
-
-ColourPanel::ColourPanel (GlisAudioProcessor& p)
-    : proc (p), lock ([&p] { return p.isLocked (3); }, [&p] (bool b) { p.setLocked (3, b); })
-{
-    rows[0] = std::make_unique<Row> (p, "tape_on", "tape_amt", "TAPE", "wow, flutter, warmth");
-    rows[1] = std::make_unique<Row> (p, "crush_on", "crush_amt", "CRUSH", "bits and sample rate");
-    rows[2] = std::make_unique<Row> (p, "filter_on", "filter_amt", "FILTER", "sweeps with the speed");
-    rows[3] = std::make_unique<Row> (p, "echo_on", "echo_amt", "ECHO", "synced repeats");
-    for (auto& r : rows) { addAndMakeVisible (r->sw); addAndMakeVisible (r->knob); }
-    lock.setTooltip ("LOCK: RANDOMISE leaves COLOUR alone while it's locked.");
     addAndMakeVisible (lock);
 }
 
-void ColourPanel::resized()
+PadsPanel::~PadsPanel()
 {
-    for (int i = 0; i < 4; ++i)
-    {
-        const int y = 32 + i * 37;
-        rows[(size_t) i]->sw.setBounds (22, y + 8, 30, 17);
-        rows[(size_t) i]->knob.setBounds (getWidth() - 46, y + 2, 30, 29);
-    }
-    lock.setBounds (getWidth() - 24, 12, 12, 14);
+    if (card != nullptr) card->dismiss();
 }
 
-void ColourPanel::update()
+void PadsPanel::openCard (int fx)
 {
-    bool changed = false;
-    for (int i = 0; i < 4; ++i)
-    {
-        const bool on = rows[(size_t) i]->sw.getToggleState();
-        if (on != shownOn[(size_t) i]) { shownOn[(size_t) i] = on; changed = true; }
-        rows[(size_t) i]->knob.repaint();
-    }
-    const int m = (int) std::lround (proc.getPlain ("mode"));
-    if (m != shownMode) { shownMode = m; changed = true; }
-    if (changed) repaint();
+    auto* parent = getParentComponent();
+    if (parent == nullptr || fx < 0 || fx >= kNumFx) return;
+    if (card != nullptr) card->dismiss();
+    const auto area = pads[fx]->getBounds().translated (getX(), getY());
+    auto& box = juce::CallOutBox::launchAsynchronously (std::make_unique<PadCard> (proc, fx), area, parent);
+    box.getProperties().set ("edge", (juce::int64) fxColour (fx).getARGB());
+    card = &box;
+    cardFx = fx;
 }
 
-void ColourPanel::paint (juce::Graphics& g)
+void PadsPanel::resized()
 {
-    drawPanel (g, getLocalBounds().toFloat(), true, false);
-    panelTitle (g, 14.0f, 12.0f, "COLOUR", {}, 1);
-    text (g, 100.0f, 13.5f, "on the warped sound only", col::muted, 8.0f, W::regular);
-    modeTag (g, (float) getWidth() - 30.0f, 10.0f, shownMode);
-    for (int i = 0; i < 4; ++i)
+    for (int e = 0; e < kNumFx; ++e) pads[e]->setBounds (tileArea (e));
+    const auto t = tileArea (11);
+    latch.setBounds (t.getX() + 10, t.getY() + 8, t.getWidth() - 20, 20);
+    quant.setBounds (t.getX() + 72, t.getY() + 36, t.getWidth() - 82, 20);
+    lock.setBounds (getWidth() - 26, 8, 12, 15);
+}
+
+void PadsPanel::update()
+{
+    if (card == nullptr) cardFx = -1;
+    for (auto* p : pads)
     {
-        const auto& row = *rows[(size_t) i];
-        const bool on = shownOn[(size_t) i];
-        const juce::Rectangle<float> box (12.0f, 32.0f + (float) i * 37.0f, (float) getWidth() - 24.0f, 33.0f);
-        g.setColour (on ? col::lo.withAlpha (0.10f) : col::panel2.withAlpha (0.6f));
-        g.fillRoundedRectangle (box, 7.0f);
-        g.setColour (on ? col::acc.withAlpha (0.75f) : col::edge);
-        g.drawRoundedRectangle (box.reduced (0.5f), 7.0f, 1.0f);
-        text (g, 62.0f, box.getY() + 5.0f, row.title, on ? col::ink : col::label, 9.0f, W::bold, -1, 0.8f);
-        text (g, 62.0f, box.getY() + 18.0f, row.sub, col::muted, 7.5f, W::regular);
-        auto* param = proc.apvts.getParameter (row.knob.id);
-        text (g, box.getRight() - 40.0f, box.getY() + 11.0f, param->getCurrentValueAsText(), on ? col::label : col::faint, 8.0f, W::medium, 1);
+        p->setCardOpen (p->fx == cardFx);
+        p->update();
+    }
+}
+
+void PadsPanel::paint (juce::Graphics& g)
+{
+    drawPanel (g, getLocalBounds().toFloat());
+    titleRow (g, "PADS", "hold one to play it live: it lands on the beat and records into your DAW as automation", col::acc);
+    const auto t = tileArea (11).toFloat().reduced (1.0f);
+    g.setColour (col::panel2);
+    g.fillRoundedRectangle (t, 7.0f);
+    g.setColour (col::edge);
+    g.drawRoundedRectangle (t, 7.0f, 1.0f);
+    smallLabel (g, t.getX() + 10.0f, t.getY() + 41.0f, "LANDS ON", -1, col::muted);
+}
+
+// ============================================================================ SoundPanel
+namespace
+{
+struct SoundInfo { const char* id; const char* title; const char* line; };
+const SoundInfo& soundInfo (int i)
+{
+    static const SoundInfo s[] = {
+        { "s_bend", "BEND", "how hard the effects push" }, { "s_chop", "CHOP", "grain size and chaos" },
+        { "s_tape", "TAPE", "wow and warmth" }, { "s_dirt", "DIRT", "crush and a darker tone" },
+        { "s_space", "SPACE", "synced echo and width" }, { "sweep", "FILTER", "sweep it by hand" },
+        { "low_keep", "LOW KEEP", "kick and bass stay dry" }, { "mix", "MIX", "how much you hear" } };
+    return s[juce::jlimit (0, 7, i)];
+}
+}
+
+juce::Colour SoundPanel::colourFor (int i)
+{
+    static const juce::Colour c[] = { col::acc, col::pink, col::amber, col::red, col::violet, col::sky, col::mint, col::acc };
+    return c[juce::jlimit (0, 7, i)];
+}
+
+SoundPanel::SoundPanel (GlisAudioProcessor& p)
+    : proc (p), lock ([&p] { return p.isLocked (2); }, [&p] (bool b) { p.setLocked (2, b); })
+{
+    for (int i = 0; i < 8; ++i)
+    {
+        auto* k = knobs.add (new Knob (p.apvts, soundInfo (i).id));
+        k->showTitle = false;
+        k->showValue = false;
+        setArc (k->slider, colourFor (i));
+        addAndMakeVisible (k);
+        shown.add ({});
+    }
+    lock.setTooltip ("LOCK: RANDOMISE leaves SOUND and MODES alone while it's locked.");
+    addAndMakeVisible (lock);
+}
+
+void SoundPanel::resized()
+{
+    const float cw = (float) getWidth() / 8.0f;
+    for (int i = 0; i < 8; ++i)
+        knobs[i]->setBounds ((int) (cw * ((float) i + 0.5f)) - 34, 72, 68, 68);
+    lock.setBounds (getWidth() - 26, 8, 12, 15);
+}
+
+void SoundPanel::update()
+{
+    for (int i = 0; i < knobs.size(); ++i)
+    {
+        const auto t = proc.apvts.getParameter (knobs[i]->id)->getCurrentValueAsText();
+        if (t != shown[i])
+        {
+            shown.set (i, t);
+            const float cw = (float) getWidth() / 8.0f;
+            repaint ((int) (cw * (float) i), 144, (int) cw, 26);
+        }
+    }
+}
+
+void SoundPanel::paint (juce::Graphics& g)
+{
+    drawPanel (g, getLocalBounds().toFloat());
+    titleRow (g, "SOUND", "eight big knobs, the same eight as on your keyboard", col::acc);
+    const float cw = (float) getWidth() / 8.0f;
+    for (int i = 0; i < 8; ++i)
+    {
+        const auto& s = soundInfo (i);
+        const float cx = cw * ((float) i + 0.5f);
+        if (i > 0) { g.setColour (col::edge); g.drawVerticalLine ((int) (cw * (float) i), 34.0f, (float) getHeight() - 12.0f); }
+        text (g, cx, 36.0f, s.title, colourFor (i), 13.0f, W::extraBold, 0, 1.3f);
+        text (g, cx, 55.0f, s.line, col::muted, 8.0f, W::regular, 0);
+        const auto f = LnF::inter (W::medium, 10.0f);
+        const float tw = juce::GlyphArrangement::getStringWidth (f, shown[i]);
+        const float x0 = cx - (tw + 18.0f) * 0.5f;
+        numberBadge (g, { x0, 150.0f, 14.0f, 14.0f }, i + 1, colourFor (i));
+        text (g, x0 + 18.0f, 150.5f, shown[i], col::ink, 10.0f, W::medium);
     }
 }
 
@@ -652,18 +1063,19 @@ void WetDryView::mouseUp (const juce::MouseEvent& e)
 
 void WetDryView::paint (juce::Graphics& g)
 {
-    const auto r = getLocalBounds().toFloat();
+    const auto r = getLocalBounds().toFloat().reduced (0.5f);
     const bool over = isMouseOver (true) || dragging;
-    g.setColour (col::bg.withAlpha (0.6f));
-    g.fillRoundedRectangle (r, 6.0f);
+    g.setColour (col::panel);
+    g.fillRoundedRectangle (r, 7.0f);
     if (flash > 0.0f)
     {
         g.setColour ((flashGood ? col::acc : col::blue).withAlpha (0.18f * flash));
-        g.fillRoundedRectangle (r, 6.0f);
+        g.fillRoundedRectangle (r, 7.0f);
     }
     g.setColour (over ? col::acc : col::edge);
-    g.drawRoundedRectangle (r.reduced (0.5f), 6.0f, over ? 1.4f : 1.0f);
-    const auto area = r.reduced (6.0f, 6.0f).withTrimmedBottom (12.0f);
+    g.drawRoundedRectangle (r, 7.0f, over ? 1.4f : 1.0f);
+    // the waves on the left, DRAG OUT on the right
+    const auto area = r.reduced (8.0f, 4.0f).withTrimmedRight (74.0f);
     const float mid = area.getCentreY();
     const float bw = area.getWidth() / (float) wet.size();
     for (size_t i = 0; i < wet.size(); ++i)
@@ -676,229 +1088,16 @@ void WetDryView::paint (juce::Graphics& g)
         g.setColour (col::acc.withAlpha (0.9f));
         g.fillRect (x + bw * 0.25f, mid - w, std::max (1.0f, bw * 0.5f), w * 2.0f);
     }
-    // DRAG OUT, with a small arrow out of the box
-    {
-        const auto f = LnF::inter (W::bold, 6.5f, 1.6f);
-        const juce::String cap ("DRAG  OUT");
-        const float tw = juce::GlyphArrangement::getStringWidth (f, cap);
-        const float x0 = r.getCentreX() - (tw + 10.0f) * 0.5f, y = r.getBottom() - 9.5f;
-        const auto c = over ? col::acc : col::label;
-        juce::Path arrow;
-        arrow.startNewSubPath (x0 + 3.0f, y + 3.0f);
-        arrow.lineTo (x0 + 3.0f, y - 3.0f);
-        arrow.startNewSubPath (x0 + 0.5f, y - 0.5f);
-        arrow.lineTo (x0 + 3.0f, y - 3.0f);
-        arrow.lineTo (x0 + 5.5f, y - 0.5f);
-        g.setColour (c);
-        g.strokePath (arrow, juce::PathStrokeType (1.2f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
-        text (g, x0 + 10.0f, r.getBottom() - 13.0f, cap, c, 6.5f, W::bold, -1, 1.6f);
-    }
-}
-
-// ============================================================================ MasterPanel
-MasterPanel::MasterPanel (GlisAudioProcessor& p)
-    : proc (p), lowKeep (p.apvts, "low_keep", "LOW KEEP"), duck (p.apvts, "duck", "DUCK"), tone (p.apvts, "tone", "TONE"),
-      mix (p.apvts, "mix", "MIX"), view (p)
-{
-    for (auto* k : { &lowKeep, &duck, &tone })
-    {
-        k->titleSize = 7.5f; k->valueSize = 9.0f; k->titleH = 13; k->valueH = 14;
-        addAndMakeVisible (k);
-    }
-    mix.titleSize = 9.5f; mix.valueSize = 11.5f; mix.titleH = 17; mix.valueH = 19;
-    addAndMakeVisible (mix);
-    addAndMakeVisible (view);
-}
-
-void MasterPanel::resized()
-{
-    lowKeep.setBounds (10, 28, 74, 72);
-    duck.setBounds (86, 28, 74, 72);
-    tone.setBounds (162, 28, 74, 72);
-    view.setBounds (14, 110, 222, 64);
-    mix.setBounds (240, 40, 86, 112);
-}
-
-void MasterPanel::paint (juce::Graphics& g)
-{
-    drawPanel (g, getLocalBounds().toFloat(), true, false);
-    panelTitle (g, 14.0f, 12.0f, "MASTER");
-    text (g, 100.0f, 13.5f, "the low end stays solid while the rest bends", col::muted, 8.0f, W::regular);
-}
-
-// ============================================================================ FxPanel
-juce::Colour FxPanel::colourFor (int i)
-{
-    switch (i) { case 4: return col::fxFast; case 5: return col::fxSlow; case 6: return col::fxStop; case 7: return col::fxRev; default: return col::acc; }
-}
-
-FxPanel::FxPanel (GlisAudioProcessor& p) : proc (p)
-{
-    const auto& defs = paramDefs();
-    for (int i = 0; i < kNumControllerParams; ++i)
-    {
-        auto* k = knobs.add (new Knob (p.apvts, defs[(size_t) i].id));
-        k->showTitle = false; k->showValue = false;
-        setArc (k->slider, colourFor (i));
-        // TAPE, FILTER, CRUSH and ECHO: turning one switches its effect on
-        const juce::String id (defs[(size_t) i].id);
-        if (id.endsWith ("_amt"))
-        {
-            const juce::String sw = id.upToFirstOccurrenceOf ("_", false, false) + "_on";
-            k->slider.onDragStart = [this, sw] { if (proc.getPlain (sw.toStdString()) < 0.5f) proc.setParamPlain (sw, 1.0f); };
-        }
-        addAndMakeVisible (k);
-    }
-    learn.getProperties().set ("outline", true);
-    learn.getProperties().set ("radius", 11.0);
-    learn.getProperties().set ("fontSize", 9.0f);
-    learn.setClickingTogglesState (true);
-    learn.setTooltip ("MIDI LEARN: press, click a control, then turn a knob on your keyboard. Press again when you're done.");
-    learn.onClick = [this] { proc.setLearning (learn.getToggleState()); };
-    addAndMakeVisible (learn);
-    for (int i = 0; i < kNumControllerParams; ++i) shown.add ({});
-}
-
-void FxPanel::resized()
-{
-    learn.setBounds (14, 64, 116, 22);
-    for (int i = 0; i < knobs.size(); ++i) knobs[i]->setBounds (184 + i * 100, 22, 40, 40);
-}
-
-void FxPanel::update()
-{
-    if (learn.getToggleState() != proc.isLearning()) learn.setToggleState (proc.isLearning(), juce::dontSendNotification);
-    bool changed = false;
-    for (int i = 0; i < knobs.size(); ++i)
-    {
-        const auto t = proc.apvts.getParameter (knobs[i]->id)->getCurrentValueAsText();
-        if (t != shown[i]) { shown.set (i, t); changed = true; }
-    }
-    if (changed) repaint (150, 60, getWidth() - 150, 30);
-}
-
-void FxPanel::paint (juce::Graphics& g)
-{
-    drawPanel (g, getLocalBounds().toFloat());
-    text (g, 14.0f, 12.0f, "FX", col::ink, 10.5f, W::extraBold, -1, 2.4f);
-    g.setColour (col::label);
-    g.setFont (LnF::inter (W::regular, 8.0f));
-    g.drawFittedText ("the 8 knobs on your keyboard land here", 14, 28, 120, 30, juce::Justification::topLeft, 2, 1.0f);
-    const auto& defs = paramDefs();
-    for (int i = 0; i < knobs.size(); ++i)
-    {
-        const float cx = 204.0f + (float) i * 100.0f;
-        text (g, cx, 9.0f, juce::String (defs[(size_t) i].name).toUpperCase(), col::label, 7.5f, W::bold, 0, 1.6f);
-        const auto f = LnF::inter (W::medium, 9.5f);
-        const float tw = juce::GlyphArrangement::getStringWidth (f, shown[i]);
-        const float x0 = cx - (tw + 18.0f) * 0.5f;
-        numberBadge (g, { x0, 67.0f, 13.0f, 13.0f }, i + 1, colourFor (i));
-        text (g, x0 + 18.0f, 67.5f, shown[i], col::ink, 9.5f, W::medium);
-    }
-}
-
-// ============================================================================ BigKnobsPanel
-namespace
-{
-struct BigInfo { const char* id; const char* title; const char* line; std::vector<const char*> drives; };
-const BigInfo& bigInfo (int i)
-{
-    static const BigInfo b[] = {
-        { "s_bend", "BEND", "how hard the pattern bends", { "SPEED", "REGRAB" } },
-        { "s_chop", "CHOP", "grain size and glitch chaos", { "SIZE", "SCATTER", "CHAOS", "SPREAD" } },
-        { "s_tape", "TAPE", "wow and a closing filter", { "TAPE", "FILTER" } },
-        { "s_dirt", "DIRT", "crush and a darker tone", { "CRUSH", "TONE" } },
-        { "s_space", "SPACE", "synced echo and width", { "ECHO", "WIDTH" } } };
-    return b[juce::jlimit (0, 4, i)];
-}
-}
-
-juce::Colour BigKnobsPanel::colourFor (int i)
-{
-    switch (i) { case 0: return col::acc; case 1: return col::fxGlch; case 2: return col::fxFast; case 3: return col::fxStop; default: return col::fxRev; }
-}
-
-BigKnobsPanel::BigKnobsPanel (GlisAudioProcessor& p) : proc (p)
-{
-    for (int i = 0; i < 5; ++i)
-    {
-        auto* k = knobs.add (new Knob (p.apvts, bigInfo (i).id));
-        k->showTitle = false;
-        k->valueSize = 12.5f; k->valueH = 20;
-        setArc (k->slider, colourFor (i));
-        k->slider.setDoubleClickReturnValue (true, 50.0);
-        addAndMakeVisible (k);
-    }
-}
-
-void BigKnobsPanel::resized()
-{
-    const float w = (float) getWidth() / 5.0f;
-    for (int i = 0; i < 5; ++i) knobs[i]->setBounds ((int) (w * (float) i + w * 0.5f) - 55, 52, 110, 124);
-}
-
-void BigKnobsPanel::update()
-{
-    for (auto* k : knobs) k->repaint();
-}
-
-void BigKnobsPanel::paint (juce::Graphics& g)
-{
-    drawPanel (g, getLocalBounds().toFloat(), false);
-    const float w = (float) getWidth() / 5.0f;
-    for (int i = 0; i < 5; ++i)
-    {
-        const auto& b = bigInfo (i);
-        const float cx = w * (float) i + w * 0.5f;
-        if (i > 0) { g.setColour (col::edge); g.drawVerticalLine ((int) (w * (float) i), 18.0f, (float) getHeight() - 18.0f); }
-        text (g, cx, 12.0f, b.title, colourFor (i), 16.0f, W::extraBold, 0, 1.6f);
-        text (g, cx, 34.0f, b.line, col::label, 8.0f, W::regular, 0);
-        smallLabel (g, cx, 181.0f, "DRIVES", 0);
-        // the pills: what this knob moves, two to a row
-        const auto f = LnF::inter (W::medium, 7.0f, 0.4f);
-        for (size_t r = 0; r < (b.drives.size() + 1) / 2; ++r)
-        {
-            const size_t a = r * 2, e = std::min (b.drives.size(), a + 2);
-            float tot = 0.0f;
-            for (size_t k = a; k < e; ++k) tot += juce::GlyphArrangement::getStringWidth (f, b.drives[k]) + 20.0f + (k > a ? 4.0f : 0.0f);
-            float x = cx - tot * 0.5f;
-            const float y = 194.0f + (float) r * 18.0f;
-            for (size_t k = a; k < e; ++k)
-            {
-                const float pw = juce::GlyphArrangement::getStringWidth (f, b.drives[k]) + 20.0f;
-                const juce::Rectangle<float> pr (x, y, pw, 14.0f);
-                g.setColour (colourFor (i).withAlpha (0.12f));
-                g.fillRoundedRectangle (pr, 7.0f);
-                g.setColour (colourFor (i).withAlpha (0.8f));
-                g.drawRoundedRectangle (pr.reduced (0.5f), 7.0f, 1.0f);
-                g.fillEllipse (x + 6.0f, y + 5.0f, 4.0f, 4.0f);
-                text (g, x + 13.0f, y + 2.5f, b.drives[k], col::ink, 7.0f, W::medium, -1, 0.4f);
-                x += pw + 4.0f;
-            }
-        }
-    }
-}
-
-// ============================================================================ SimpleMasterPanel
-SimpleMasterPanel::SimpleMasterPanel (GlisAudioProcessor& p) : mix (p.apvts, "mix", "MIX"), lowKeep (p.apvts, "low_keep", "LOW KEEP")
-{
-    mix.titleSize = 8.5f; mix.valueSize = 12.0f; mix.titleH = 15; mix.valueH = 20;
-    lowKeep.titleSize = 7.5f; lowKeep.valueSize = 9.5f; lowKeep.titleH = 13; lowKeep.valueH = 15;
-    addAndMakeVisible (mix);
-    addAndMakeVisible (lowKeep);
-}
-
-void SimpleMasterPanel::resized()
-{
-    mix.setBounds (getWidth() / 2 - 50, 30, 100, 116);
-    lowKeep.setBounds (getWidth() / 2 - 36, 158, 72, 72);
-}
-
-void SimpleMasterPanel::paint (juce::Graphics& g)
-{
-    drawPanel (g, getLocalBounds().toFloat());
-    panelTitle (g, 14.0f, 12.0f, "MASTER");
-    g.setColour (col::edge);
-    g.drawHorizontalLine (152, 14.0f, (float) getWidth() - 14.0f);
+    const auto c = over ? col::acc : col::label;
+    const float x0 = r.getRight() - 70.0f, y = r.getCentreY();
+    juce::Path arrow;
+    arrow.startNewSubPath (x0 + 3.0f, y + 4.0f);
+    arrow.lineTo (x0 + 3.0f, y - 4.0f);
+    arrow.startNewSubPath (x0, y - 1.0f);
+    arrow.lineTo (x0 + 3.0f, y - 4.0f);
+    arrow.lineTo (x0 + 6.0f, y - 1.0f);
+    g.setColour (c);
+    g.strokePath (arrow, juce::PathStrokeType (1.2f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+    text (g, x0 + 11.0f, y - 5.0f, "DRAG OUT", c, 7.0f, W::bold, -1, 1.4f);
 }
 } // namespace glis::ui

@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.22)
 
-project(GLIS VERSION 0.5.0 LANGUAGES C CXX)
+project(GLIS VERSION 0.6.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -69,7 +69,6 @@ if(GLIS_BUILD_PLUGIN)
         Source/PluginEditor.cpp
         Source/gui/GlisLookAndFeel.cpp
         Source/gui/Widgets.cpp
-        Source/gui/TimeLane.cpp
         Source/gui/Panels.cpp
         Source/gui/PresetBar.cpp
         Source/gui/AboutSplash.cpp)

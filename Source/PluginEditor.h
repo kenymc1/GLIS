@@ -2,13 +2,12 @@
 #include "PluginProcessor.h"
 #include "gui/GlisLookAndFeel.h"
 #include "gui/Widgets.h"
-#include "gui/TimeLane.h"
 #include "gui/Panels.h"
 #include "gui/PresetBar.h"
 #include "gui/AboutSplash.h"
 
-/** GLIS's window. Everything sits on a 1000 x 944 board that scales with the window. SIMPLE and FULL are two
-    layouts of the same controls and the same sound. */
+/** GLIS's window. Everything sits on a 1000 x 944 board that scales with the window: the SEQUENCER, the PADS,
+    MODES and the eight SOUND knobs, all on one screen. */
 class GlisAudioProcessorEditor final : public juce::AudioProcessorEditor, private juce::Timer, private glis::ui::LearnHost
 {
 public:
@@ -22,11 +21,8 @@ public:
     /** For the tests: opens the About splash as a click on the logo would. */
     void openAbout() { if (about != nullptr) about->show(); }
     bool aboutShowing() const { return about != nullptr && about->isVisible(); }
-    /** SIMPLE or FULL (stored with the set). */
-    void setView (bool simple);
-    bool simpleShown() const { return simpleView; }
-    glis::ui::TimeLane& getLane() { return lane; }
-    glis::ui::PerformPanel& getPerform() { return perform; }
+    glis::ui::SequencerPanel& getSequencer() { return seq; }
+    glis::ui::PadsPanel& getPads() { return pads; }
 
 private:
     class Board final : public juce::Component
@@ -59,7 +55,6 @@ private:
     };
 
     void paintBoard (juce::Graphics&);
-    void layoutView();
     void timerCallback() override;
     juce::String hoverText() const;
     void learnMenu (const std::string& paramId, juce::Component& target) override;
@@ -69,25 +64,20 @@ private:
     glis::ui::GlisLookAndFeel lnf;
     Board board { *this };
     LengthChips length;
-    juce::TextButton simpleBtn { "SIMPLE" }, fullBtn { "FULL" };
     glis::ui::Knob input, output;
     glis::ui::PresetBar presetBar;
-    glis::ui::TimeLane lane;
+    glis::ui::SequencerPanel seq;
+    glis::ui::PadsPanel pads;
     glis::ui::ModesPanel modes;
-    glis::ui::GrainsPanel grains;
-    glis::ui::PerformPanel perform;
-    glis::ui::ColourPanel colour;
-    glis::ui::MasterPanel master;
-    glis::ui::FxPanel fx;
-    glis::ui::BigKnobsPanel bigKnobs;
-    glis::ui::SimpleMasterPanel simpleMaster;
+    glis::ui::SoundPanel sound;
+    glis::ui::WetDryView dragOut;
     glis::ui::LogoHotspot logoHotspot;
     std::unique_ptr<glis::ui::AboutSplash> about;
     LearnOverlay overlay { *this };
     juce::TooltipWindow tooltips { nullptr, 900 };
 
     juce::String info, tempoText, sigText;
-    bool tempoSync = false, learning = false, simpleView = false;
+    bool tempoSync = false, learning = false;
     int learnTarget = -2;
     std::vector<int> shownMap;
 

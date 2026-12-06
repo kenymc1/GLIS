@@ -45,53 +45,27 @@ public:
     /** Sets many parameters as one step: one undo entry, and the host sees each change. */
     void setParamsAsOne (const std::vector<std::pair<juce::String, float>>& values);
 
-    /** Wraps many small changes (a drag across the time lane) into one undo step. */
+    /** Wraps many small changes (painting a row of blocks) into one undo step. */
     void beginEdit();
     void endEdit();
 
-    // ---- the time lane
-    /** The lane as nodes. A set made before 0.4 has none, so its 32 points come back as the fewest nodes that
-        play them exactly (nothing is written until you edit). */
-    glis::LaneNodes getNodes() const;
-    bool hasNodes() const { return getPlain ("nodes") > 0.5f; }
-    /** Writes the lane's nodes (only what changed). Wrap a drag in beginEdit()/endEdit() for one undo step. */
-    void writeNodes (const glis::LaneNodes& nodes);
-    /** Every node parameter for these nodes, for one-step changes (RANDOMISE, SHAPES). */
-    static std::vector<std::pair<juce::String, float>> nodePairs (const glis::LaneNodes& nodes);
-    void clearLane();
-    void flipLane();
-    /** Puts a curve from the SHAPES library on the lane (one undo step). */
-    void loadShape (int index);
-    void clearChops();
-    int getShapeIndex() const;
+    // ---- 0.6: the SEQUENCER's painted blocks
+    /** The blocks as they are now (message thread). */
+    const glis::Blocks& getBlocks() const { return blocksMsg; }
+    /** Puts new blocks in place. Outside beginEdit()/endEdit() it is one undo step of its own. */
+    void setBlocks (const glis::Blocks& b);
+    void clearBlocks();
+    /** Mutes or unmutes an effect's row (its blocks stay, they just don't play). */
+    void toggleRowMute (int row);
+    /** The SEQUENCER's dice: two to four new blocks, as one undo step. */
+    void newBlocks();
 
-    // ---- 0.5: the FAST, SLOW, STOP and REVERSE lanes (lane 0 to 3). Heights: 0 does nothing, 1 is all of it.
-    glis::LaneNodes getFxNodes (int lane) const;
-    void writeFxNodes (int lane, const glis::LaneNodes& nodes);
-    static std::vector<std::pair<juce::String, float>> fxNodePairs (int lane, const glis::LaneNodes& nodes);
-    void clearFxLane (int lane);
-    void flipFxLane (int lane);
-
-    // ---- 0.5: chop steps. A cell past the steps there are plays them again; changing one past 32 makes 64.
-    int chopLength() const;
-    int chopAt (int cell) const;
-    void setChop (int cell, int kind);
-
-    // ---- 0.5: pad rows, one 1/8 step at a time
-    bool padStep (int move, int step) const;
-    void setPadStep (int move, int step, bool on);
-    int padHits() const;
-    void clearPadRows();
-    /** Writes the pad rows as a MIDI clip on the pad keys, for dragging into your DAW. */
-    juce::Result writePadRowsMidi (juce::File& made);
-    /** A new seed for the GLITCH. */
+    // ---- the PADS
+    /** A pad on the screen: down or up (in LATCH mode a press switches it on or off). */
+    void padPress (int fx, bool down);
+    /** New dice for the GLITCH and the SHUFFLE: a new seed, with LOCK on so you hear it every time. */
     void rollGlitch();
-
-    // ---- 0.5: SIMPLE or FULL. Each set remembers its view; sets made before 0.5 open in FULL.
-    bool isSimpleView() const { return apvts.state.getProperty ("view", "full").toString() == "simple"; }
-    void setSimpleView (bool simple) { apvts.state.setProperty ("view", simple ? "simple" : "full", nullptr); }
-    /** A pad on the screen: down or up (in LATCH mode a press toggles it). */
-    void padPress (int move, bool down);
+    void rollShuffle();
 
     // ---- presets
     struct PresetInfo { juce::String name, category, tag; int factoryIndex = -1; juce::File file; };
@@ -134,14 +108,6 @@ public:
     void clearMidiMap();
     /** The CC number that moves a control, or -1. */
     int ccFor (const juce::String& paramId) const;
-    /** The next key you play becomes the first pad key (SPINBACK). */
-    void learnPadKey (bool on) { learningKey = on; }
-    bool isLearningKey() const { return learningKey.load(); }
-    /** Goes up whenever a key plays a move, for the screen. */
-    int getKeyHits() const { return keyHits.load(); }
-    /** Goes up with every note that reaches GLIS, pad key or not, so the screen can show MIDI is arriving. */
-    int getNoteHits() const { return noteHits.load(); }
-    int getLastNote() const { return lastNote.load(); }
 
     glis::EngineParams readParams() const;
 
@@ -155,10 +121,19 @@ private:
 
     using Values = std::vector<float>;   // every parameter's plain value, in paramDefs() order
     using Pairs = std::vector<std::pair<std::string, float>>;
+    /** Everything a sound is: its settings and its blocks. */
+    struct Snap { Values values; std::string blocks; bool operator== (const Snap& o) const { return values == o.values && blocks == o.blocks; } };
+    glis::Blocks randomBlocks();
     Values captureValues() const;
+    Snap captureAll() const { return { captureValues(), blocksMsg.toString() }; }
     void applyValues (const Values& v, bool keepSession);
-    void applyPresetValues (const Pairs& v);
-    void pushUndo (Values before, juce::String beforeName = {});
+    void applyAll (const Snap& s, bool keepSession);
+    void applyPresetValues (const Pairs& v, const std::string& blocks);
+    /** Puts blocks in place for the screen, the saved state and the audio thread, without an undo step. */
+    void putBlocks (const glis::Blocks& b);
+    /** Turns a set made before 0.6 into blocks (its snapshots too) and drops the old settings. */
+    static void convertOldState (juce::ValueTree& tree);
+    void pushUndo (Snap before, juce::String beforeName = {});
     juce::ValueTree snapshotTree (int i, bool create);
     void saveMidiMap();
     void loadMidiMap();
@@ -174,18 +149,22 @@ private:
     juce::Array<juce::RangedAudioParameter*> params;
 
     std::vector<PresetInfo> presets;
-    struct UndoEntry { Values values; juce::String name; };
+    struct UndoEntry { Snap snap; juce::String name; };
     std::vector<UndoEntry> undoStack, redoStack;
-    Values gestureStart;
+    Snap gestureStart;
     int gestureDepth = 0;
     bool applyingBulk = false;
     juce::Random random;
-    std::array<bool, glis::kNumMoves> padTouching {};
-    float proc_chopCopy (int i) const;
+    std::array<bool, glis::kNumFx> padTouching {};
+
+    // the blocks: the screen's copy, and the audio thread's, handed over under a lock the audio thread never waits on
+    glis::Blocks blocksMsg, blocksShared, blocksAudio;
+    juce::SpinLock blocksLock;
+    std::atomic<bool> blocksDirty { false };
 
     // MIDI learn (the audio thread reads the map and queues moves; the message thread applies them)
-    std::atomic<bool> learning { false }, learningKey { false };
-    std::atomic<int> learnTarget { -1 }, learnedCc { -1 }, learnedKey { -1 }, keyHits { 0 }, noteHits { 0 }, lastNote { -1 };
+    std::atomic<bool> learning { false };
+    std::atomic<int> learnTarget { -1 }, learnedCc { -1 };
     std::array<std::atomic<int>, 128> ccToParam;
     struct CcMove { int param; float value; };
     std::array<CcMove, 256> ccQueue {};

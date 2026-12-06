@@ -1,5 +1,6 @@
 // GLIS - loads the built GLIS.vst3 the way a DAW does and plays audio through it.
-// Usage: GlisHostTest /path/to/GLIS.vst3 [/path/to/an older GLIS.vst3, to check sets made with it sound the same]
+// Usage: GlisHostTest /path/to/GLIS.vst3 [/path/to/an older GLIS.vst3 (0.5 or before), to check its sets open as blocks]
+//        [its factory presets as text: "# name" lines, then id=value lines]
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <juce_gui_basics/juce_gui_basics.h>
@@ -7,6 +8,7 @@
 #include <random>
 #include <functional>
 #include "Presets.h"
+#include "legacy/Convert.h"
 
 static int failures = 0, checks = 0;
 #define CHECK(cond, ...) do { ++checks; if (! (cond)) { ++failures; std::printf ("  FAIL: " __VA_ARGS__); std::printf ("\n"); } else { std::printf ("  ok: " __VA_ARGS__); std::printf ("\n"); } } while (0)
@@ -105,7 +107,7 @@ static float play (juce::AudioPluginInstance& inst, double sr, int block, double
 }
 
 /** Sets GLIS's parameters inside its saved state and loads it back, the way a set or preset would. */
-static void applyState (juce::AudioPluginInstance& inst, const std::vector<std::pair<std::string, float>>& values)
+static void applyState (juce::AudioPluginInstance& inst, const std::vector<std::pair<std::string, float>>& values, const std::string& blocks = {})
 {
     juce::MemoryBlock s0; inst.getStateInformation (s0);
     auto ws = unwrap (s0);
@@ -119,17 +121,20 @@ static void applyState (juce::AudioPluginInstance& inst, const std::vector<std::
                     for (auto& kv : values) if (kv.first == d.id) v = kv.second;
                     e->setAttribute ("value", v);
                 }
+    ws.plugin->setAttribute ("blocks", juce::String (blocks));
     auto s1 = rewrap (ws);
     inst.setStateInformation (s1.getData(), (int) s1.getSize());
     pump (20);
 }
 
-static const juce::StringArray moveNames { "Spinback", "Brake", "Half", "Repeat", "Reverse", "Glitch" };
-
 static const glis::FactoryPreset* preset (const char* name)
 {
     for (const auto& p : glis::factoryPresets()) if (juce::String (p.name) == name) return &p;
     return nullptr;
+}
+static void applyPreset (juce::AudioPluginInstance& inst, const char* name)
+{
+    if (auto* fp = preset (name)) applyState (inst, fp->values, fp->blocks);
 }
 
 /** Plays a few seconds from a clean start and returns the first channel's output. */
@@ -154,11 +159,18 @@ static std::vector<float> capture (juce::AudioPluginInstance& inst, double sr, d
     return out;
 }
 
-static float rmsDiff (const std::vector<float>& a, const std::vector<float>& b, size_t from)
+static float rmsDiff (const std::vector<float>& a, const std::vector<float>& b, size_t from, size_t to = (size_t) -1)
 {
     double s = 0.0; size_t n = 0;
-    for (size_t i = from; i < std::min (a.size(), b.size()); ++i) { const double d = a[i] - b[i]; s += d * d; ++n; }
+    for (size_t i = from; i < std::min ({ a.size(), b.size(), to }); ++i) { const double d = a[i] - b[i]; s += d * d; ++n; }
     return n > 0 ? (float) std::sqrt (s / (double) n) : 0.0f;
+}
+
+/** GLIS's own saved state, as XML. */
+static std::unique_ptr<juce::XmlElement> savedXml (juce::AudioPluginInstance& inst)
+{
+    juce::MemoryBlock s; inst.getStateInformation (s);
+    return std::move (unwrap (s).plugin);
 }
 
 int main (int argc, char** argv)
@@ -173,9 +185,10 @@ int main (int argc, char** argv)
     vst3.findAllTypesForFile (types, juce::File::getCurrentWorkingDirectory().getChildFile (argv[1]).getFullPathName());
     CHECK (types.size() == 1, "VST3 bundle scanned (%d plugin found)", types.size());
     if (types.isEmpty()) return 1;
-    std::printf ("  plugin: %s by %s, category %s\n", types[0]->name.toRawUTF8(), types[0]->manufacturerName.toRawUTF8(), types[0]->category.toRawUTF8());
+    std::printf ("  plugin: %s %s by %s, category %s\n", types[0]->name.toRawUTF8(), types[0]->version.toRawUTF8(), types[0]->manufacturerName.toRawUTF8(), types[0]->category.toRawUTF8());
     CHECK (! types[0]->isInstrument, "shows up as an audio effect, not an instrument");
     CHECK (types[0]->manufacturerName == "McEastlandAudio", "made by McEastlandAudio");
+    CHECK (types[0]->version == "0.6.0", "version 0.6.0 (%s)", types[0]->version.toRawUTF8());
 
     for (double sr : { 44100.0, 48000.0, 96000.0 })
     {
@@ -189,53 +202,26 @@ int main (int argc, char** argv)
         {
             int automatable = 0;
             for (auto* p : params) if (p->isAutomatable()) ++automatable;
-            CHECK (automatable >= 90 && automatable < 200, "%d GLIS parameters can be automated", automatable);
-            // 0.4: the lane's nodes are saved with the set but aren't offered for automation
-            auto* nodeCount = find (*inst, "Lane Nodes");
-            CHECK (nodeCount != nullptr && find (*inst, "Node 64 Bend") != nullptr && ! nodeCount->isAutomatable() && ! find (*inst, "Node 1 Speed")->isAutomatable(),
-                   "the lane's 64 nodes are saved with the set but kept off the automation list");
-            CHECK (nodeCount != nullptr && nodeCount->getValue() < 0.001f, "a fresh GLIS starts with no nodes, so the 32 points play as before");
+            CHECK (automatable >= 80 && automatable < 200, "%d GLIS parameters can be automated", automatable);
             CHECK (inst->getName() == "GLIS", "name is GLIS");
-            CHECK (inst->acceptsMidi(), "takes MIDI, so keys can play the moves");
+            CHECK (inst->acceptsMidi(), "takes MIDI, for MIDI learn");
             CHECK (inst->getMainBusNumInputChannels() == 2 && inst->getMainBusNumOutputChannels() == 2, "stereo in, stereo out (%d in, %d out)",
                    inst->getMainBusNumInputChannels(), inst->getMainBusNumOutputChannels());
-            CHECK (find (*inst, "Point 1") != nullptr && find (*inst, "Point 32") != nullptr && find (*inst, "Step 32") != nullptr && find (*inst, "Spinback") != nullptr,
-                   "every lane point, chop step and move can be automated");
+            bool pads = true;
+            for (auto* n : { "Stop Pad", "Spinback Pad", "Half Pad", "Reverse Pad", "Stretch Pad", "Freeze Pad", "Repeat Pad", "Shuffle Pad", "Scratch Pad", "Glitch Pad", "Crush Pad" })
+                pads = pads && find (*inst, n) != nullptr && find (*inst, n)->isAutomatable();
+            CHECK (pads, "all eleven pads can be automated, so a performance records into your DAW");
+            CHECK (find (*inst, "Point 1") == nullptr && find (*inst, "Lane Nodes") == nullptr && find (*inst, "Step 1") == nullptr,
+                   "the old time lane, nodes and chop steps are gone");
             juce::String firstEight;
             for (int i = 0; i < 8 && i < params.size(); ++i) firstEight << params[i]->getName (16) << (i < 7 ? ", " : "");
-            CHECK (firstEight == "Speed, Size, Scatter, Pitch, Tape, Filter, Crush, Echo", "the first eight parameters are the FX row (%s)", firstEight.toRawUTF8());
-
-            // 0.3: a fresh GLIS starts on the 1/16 grid with CATCH UP on
+            CHECK (firstEight == "Bend, Chop, Tape, Dirt, Space, Filter, Low Keep, Mix", "the first eight parameters are the SOUND knobs, for the S49 (%s)", firstEight.toRawUTF8());
             auto* grid = find (*inst, "Grid");
             auto* catchUp = find (*inst, "Catch Up");
-            CHECK (grid != nullptr && catchUp != nullptr && find (*inst, "Mode") != nullptr && find (*inst, "Macro 4") != nullptr,
-                   "GRID, CATCH UP, MODE and the four macros can be automated");
-            if (grid != nullptr && catchUp != nullptr)
-            {
-                CHECK (grid->getCurrentValueAsText() == "1/16" && catchUp->getValue() > 0.5f, "a fresh GLIS starts on the 1/16 grid with CATCH UP on (%s, %.0f)",
-                       grid->getCurrentValueAsText().toRawUTF8(), catchUp->getValue());
-
-                // a set saved with GLIS 0.2 has none of the new settings: it must play the way it did
-                juce::MemoryBlock s0; inst->getStateInformation (s0);
-                auto ws = unwrap (s0);
-                if (ws.plugin != nullptr)
-                {
-                    juce::Array<juce::XmlElement*> drop;
-                    for (auto* e : ws.plugin->getChildIterator())
-                        if (e->hasTagName ("PARAM"))
-                        {
-                            const auto id = e->getStringAttribute ("id");
-                            if (id == "grid" || id == "catch_up" || id == "mode" || id.startsWith ("macro_")) drop.add (e);
-                        }
-                    for (auto* e : drop) ws.plugin->removeChildElement (e, true);
-                    auto s1 = rewrap (ws);
-                    inst->setStateInformation (s1.getData(), (int) s1.getSize());
-                    pump (50);
-                    CHECK (drop.size() == 7 && grid->getCurrentValueAsText() == "Auto" && catchUp->getValue() < 0.5f && find (*inst, "Mode")->getValue() < 0.01f,
-                           "a set from GLIS 0.2 opens on AUTO, CATCH UP off and no mode, so it plays as before (%s, %.0f)",
-                           grid->getCurrentValueAsText().toRawUTF8(), catchUp->getValue());
-                }
-            }
+            CHECK (grid != nullptr && catchUp != nullptr && grid->getCurrentValueAsText() == "1/16" && catchUp->getValue() > 0.5f,
+                   "a fresh GLIS paints on 1/16 with CATCH UP on");
+            auto x = savedXml (*inst);
+            CHECK (x != nullptr && x->getStringAttribute ("blocks").isEmpty() && x->getStringAttribute ("pluginVersion") == "0.6.0", "a fresh GLIS has nothing painted");
         }
 
         inst->prepareToPlay (sr, 512);
@@ -245,16 +231,16 @@ int main (int argc, char** argv)
             const float silent = play (*inst, sr, 512, 0.5, false, &ok);
             CHECK (ok && silent < 1.0e-5f, "%.0f Hz: silent with silence going in (peak %g)", sr, silent);
             const float peak = play (*inst, sr, 512, 2.0, true, &ok, 0.5);
-            CHECK (ok && peak > 0.05f && peak <= 1.2f, "%.0f Hz: your track passes through at normal speed (peak %.3f)", sr, peak);
+            CHECK (ok && peak > 0.05f && peak <= 1.2f, "%.0f Hz: your track passes through (peak %.3f)", sr, peak);
         }
         inst->releaseResources();
 
-        // a playing host, a busy lane and chops, at several block sizes, with automation flying
+        // a playing host, a busy pattern, pads and automation flying, at several block sizes
         for (int block : { 32, 441, 1024 })
         {
             inst->prepareToPlay (sr, block);
             Head head; inst->setPlayHead (&head);
-            if (auto* fp = preset ("Scratch Hands")) applyState (*inst, fp->values);
+            applyPreset (*inst, "Every Trick");
             bool ok = true;
             std::mt19937 rng ((unsigned) block);
             const float peak = play (*inst, sr, block, 6.0, true, &ok, 0.0, &head, [&] (int k, juce::MidiBuffer& midi)
@@ -266,13 +252,12 @@ int main (int argc, char** argv)
                     if (p->isAutomatable() && ! nm.containsIgnoreCase ("put") && nm != "Bypass")
                         p->setValue (std::uniform_real_distribution<float> (0, 1) (rng));
                 }
-                if (k % 50 == 10) midi.addEvent (juce::MidiMessage::noteOn (1, 48 + (int) (rng() % 6), (juce::uint8) 100), 0);
-                if (k % 50 == 30) midi.addEvent (juce::MidiMessage::allNotesOff (1), 0);
+                if (k % 50 == 10) midi.addEvent (juce::MidiMessage::controllerEvent (1, 21, (int) (rng() % 128)), 0);
             });
-            CHECK (ok && peak > 0.02f && peak <= kPeakLimit, "%.0f Hz / %d-sample blocks: lane, chops, moves and automation all at once stay sound (peak %.3f)", sr, block, peak);
+            CHECK (ok && peak > 0.02f && peak <= kPeakLimit, "%.0f Hz / %d-sample blocks: blocks, pads and automation all at once stay sound (peak %.3f)", sr, block, peak);
             applyState (*inst, {});
             const float after = play (*inst, sr, block, 3.0, true, &ok, 1.5, &head);
-            CHECK (ok && after > 0.05f && after <= 1.2f, "%.0f Hz / %d-sample blocks: back to your track at normal speed afterwards (peak %.3f)", sr, block, after);
+            CHECK (ok && after > 0.05f && after <= 1.2f, "%.0f Hz / %d-sample blocks: back to your track afterwards (peak %.3f)", sr, block, after);
             inst->setPlayHead (nullptr);
             inst->releaseResources();
         }
@@ -288,7 +273,7 @@ int main (int argc, char** argv)
             {
                 inst->prepareToPlay (sr, 512);
                 Head head; inst->setPlayHead (&head);
-                if (auto* fp = preset ("Tape Stop Bar")) applyState (*inst, fp->values);
+                applyPreset (*inst, "Tape Stop End");
                 bool ok = true;
                 const float pk = play (*inst, sr, 512, 4.0, true, &ok, 0.0, &head);
                 CHECK (ok && pk > 0.05f && pk <= kPeakLimit, "%.0f Hz: a mono track bends too (peak %.3f)", sr, pk);
@@ -305,69 +290,79 @@ int main (int argc, char** argv)
         if (sr == 48000.0)
         {
             applyState (*inst, {});
+            const int beatS = (int) (48000.0 * 60.0 / 128.0);   // 22500 samples a beat at 128 BPM
 
-            // the pad keys: E2 plays REVERSE, so does E in other octaves, a key outside the six does nothing
+            // painted blocks play where they're painted, every time the pattern comes round
             {
+                const auto plain = capture (*inst, sr, 9.0);
+                const auto again = capture (*inst, sr, 9.0);
+                applyState (*inst, {}, "3:8:8");   // REVERSE on beat 2
+                const auto rev = capture (*inst, sr, 9.0);
+                CHECK (rmsDiff (plain, again, 0) < 1.0e-5f, "two plays from the same start come out the same");
+                const float before = rmsDiff (plain, rev, 0, (size_t) beatS - 600), during = rmsDiff (plain, rev, (size_t) beatS + 2000, (size_t) (2 * beatS));
+                CHECK (before < 1.0e-5f && during > 0.02f, "a REVERSE block on beat 2 leaves beat 1 alone and plays on beat 2 (%.5f, %.3f)", before, during);
+                // 2-bar pattern at 128 BPM: the same beats in bar 3
+                const size_t bar3 = (size_t) (8 * beatS);
+                const float b3before = rmsDiff (plain, rev, bar3 + 600, bar3 + (size_t) beatS - 600), b3during = rmsDiff (plain, rev, bar3 + (size_t) beatS + 2000, bar3 + (size_t) (2 * beatS));
+                CHECK (b3during > 0.02f && b3before < 0.02f, "and again when the pattern comes round in bar 3 (%.4f on beat 2, %.4f before)", b3during, b3before);
+                applyState (*inst, {});
+            }
+
+            // pads: the parameter plays it, MIDI notes no longer do
+            {
+                applyState (*inst, { { "rev_tail", 0.0f } });   // no backwards echo ringing on after
+                auto* revPad = find (*inst, "Reverse Pad");
                 const auto plain = capture (*inst, sr, 3.0);
-                const auto again = capture (*inst, sr, 3.0);
-                const auto rev = capture (*inst, sr, 3.0, [] (int k, juce::MidiBuffer& m)
+                const auto held = capture (*inst, sr, 3.0, [&] (int k, juce::MidiBuffer&) { if (k == 100) revPad->setValue (1.0f); if (k == 220) revPad->setValue (0.0f); });
+                const auto note = capture (*inst, sr, 3.0, [] (int k, juce::MidiBuffer& m)
                 { if (k == 100) m.addEvent (juce::MidiMessage::noteOn (1, 52, (juce::uint8) 100), 0); if (k == 220) m.addEvent (juce::MidiMessage::noteOff (1, 52), 0); });
-                const auto revUp = capture (*inst, sr, 3.0, [] (int k, juce::MidiBuffer& m)
-                { if (k == 100) m.addEvent (juce::MidiMessage::noteOn (1, 64, (juce::uint8) 100), 0); if (k == 220) m.addEvent (juce::MidiMessage::noteOff (1, 64), 0); });
-                const auto revDown = capture (*inst, sr, 3.0, [] (int k, juce::MidiBuffer& m)
-                { if (k == 100) m.addEvent (juce::MidiMessage::noteOn (1, 28, (juce::uint8) 100), 0); if (k == 220) m.addEvent (juce::MidiMessage::noteOff (1, 28), 0); });
-                const auto other = capture (*inst, sr, 3.0, [] (int k, juce::MidiBuffer& m)
-                { if (k == 100) m.addEvent (juce::MidiMessage::noteOn (1, 55, (juce::uint8) 100), 0); if (k == 220) m.addEvent (juce::MidiMessage::noteOff (1, 55), 0); });
-                const auto tap = capture (*inst, sr, 3.0, [] (int k, juce::MidiBuffer& m)
-                { if (k == 100) { m.addEvent (juce::MidiMessage::noteOn (1, 52, (juce::uint8) 100), 0); m.addEvent (juce::MidiMessage::noteOff (1, 52), 200); } });
-                const float same = rmsDiff (plain, again, 0), moved = rmsDiff (plain, rev, 100 * 512), none = rmsDiff (plain, other, 0);
-                CHECK (same < 1.0e-5f, "two plays from the same start come out the same (rms diff %g)", same);
-                CHECK (moved > 0.02f, "E2 plays REVERSE and changes the sound (rms diff %.3f)", moved);
-                CHECK (rmsDiff (rev, revUp, 0) < 1.0e-5f && rmsDiff (rev, revDown, 0) < 1.0e-5f,
-                       "E3 and E0 (Live's names) play REVERSE exactly like E2 (rms diff %g, %g)", rmsDiff (rev, revUp, 0), rmsDiff (rev, revDown, 0));
-                CHECK (none < 1.0e-5f, "G2, outside the six pad keys, changes nothing (rms diff %g)", none);
-                {
-                    // the tap waits for the next 1/16 line, then plays REVERSE for a 1/16
-                    std::vector<float> pw (plain.begin() + 100 * 512, plain.begin() + 125 * 512), tw (tap.begin() + 100 * 512, tap.begin() + 125 * 512);
-                    std::vector<float> pl (plain.begin() + 140 * 512, plain.end()), tl (tap.begin() + 140 * 512, tap.end());
-                    std::vector<float> rw (rev.begin() + 100 * 512, rev.begin() + 125 * 512);
-                    const float during = rmsDiff (pw, tw, 0), held = rmsDiff (pw, rw, 0), later = rmsDiff (pl, tl, 0);
-                    CHECK (during > 0.25f * held && later < 2.0e-3f,
-                           "a quick tap on E2, let go within the same block, plays a 1/16 of REVERSE and lets go (rms diff %.3f, held %.3f, after %.5f)", during, held, later);
-                }
+                CHECK (rmsDiff (plain, held, 100 * 512) > 0.02f, "holding the REVERSE pad changes the sound (rms diff %.3f)", rmsDiff (plain, held, 100 * 512));
+                CHECK (rmsDiff (plain, held, 0, 100 * 512) < 1.0e-5f && rmsDiff (plain, held, 240 * 512) < 3.0e-3f, "and only while it's held (after %.5f)", rmsDiff (plain, held, 240 * 512));
+                CHECK (rmsDiff (plain, note, 0) < 1.0e-5f, "a MIDI note no longer plays a pad (rms diff %g)", rmsDiff (plain, note, 0));
                 inst->releaseResources();
             }
 
-            // every factory preset plays: loaded the way a saved set would bring it back
+            // every factory preset plays
             {
                 inst->prepareToPlay (sr, 512);
-                int good = 0, total = 0; juce::String bad;
+                int good = 0, total = 0, withBlocks = 0; juce::String bad;
                 for (const auto& fp : glis::factoryPresets())
                 {
                     ++total;
-                    applyState (*inst, fp.values);
+                    withBlocks += fp.blocks.empty() ? 0 : 1;
+                    applyState (*inst, fp.values, fp.blocks);
                     Head head; inst->setPlayHead (&head);
                     bool ok = true;
                     const float pk = play (*inst, sr, 512, 4.0, true, &ok, 0.0, &head);
                     inst->setPlayHead (nullptr);
                     if (ok && pk > 0.01f && pk <= kPeakLimit) ++good; else bad << fp.name << " (" << pk << ") ";
                 }
-                CHECK (good == total && total >= 18, "all %d factory presets play cleanly %s", total, bad.toRawUTF8());
+                CHECK (good == total && total >= 40, "all %d factory presets play cleanly %s", total, bad.toRawUTF8());
+                CHECK (withBlocks >= total - 1, "%d of them come with blocks painted", withBlocks);
                 applyState (*inst, {});
             }
 
-            // state round trip (what a DAW saves in a set)
-            auto isMove = [] (juce::AudioProcessorParameter* p) { return moveNames.contains (p->getName (64)); };
+            // state round trip (what a DAW saves in a set), blocks included
+            auto isPad = [] (juce::AudioProcessorParameter* p) { return p->getName (64).endsWith (" Pad"); };
             for (auto* p : params)
-                if (p->isAutomatable() && ! isMove (p))
+                if (p->isAutomatable() && ! isPad (p))
                     p->setValueNotifyingHost ((p->isBoolean() || p->getNumSteps() == 2) ? 1.0f : 0.37f);
             pump (200);
+            {
+                juce::MemoryBlock s0; inst->getStateInformation (s0);
+                auto ws = unwrap (s0);
+                ws.plugin->setAttribute ("blocks", "0:8:8 3:20:4 9:100:12 m512");
+                auto s1 = rewrap (ws);
+                inst->setStateInformation (s1.getData(), (int) s1.getSize());
+                pump (100);
+            }
             play (*inst, sr, 512, 0.05, false);
             juce::MemoryBlock state; inst->getStateInformation (state);
             inst->setStateInformation (state.getData(), (int) state.getSize());   // lets choices settle on their steps
             pump (200);
             std::vector<float> saved; for (auto* p : params) saved.push_back (p->getValue());
-            for (auto* p : params) if (p->isAutomatable() && ! isMove (p)) p->setValueNotifyingHost ((p->isBoolean() || p->getNumSteps() == 2) ? 0.0f : 0.9f);
+            for (auto* p : params) if (p->isAutomatable() && ! isPad (p)) p->setValueNotifyingHost ((p->isBoolean() || p->getNumSteps() == 2) ? 0.0f : 0.9f);
+            applyState (*inst, {}, "5:0:32");
             pump (200);
             inst->setStateInformation (state.getData(), (int) state.getSize());
             pump (200);
@@ -379,20 +374,24 @@ int main (int argc, char** argv)
                 maxDiff = std::max (maxDiff, d);
                 if (std::abs (saved[(size_t) i] - 0.9f) > 1.0e-3f) ++checked;
             }
-            CHECK (maxDiff < 1.0e-3f && checked >= 80, "save and reload restores every parameter (max diff %g, %d checked, %zu bytes)", maxDiff, checked, state.getSize());
-
-            // a move is a moment: a set saved while a pad is held opens with it let go
+            CHECK (maxDiff < 1.0e-3f && checked >= 70, "save and reload restores every parameter (max diff %g, %d checked, %zu bytes)", maxDiff, checked, state.getSize());
             {
-                auto* spin = find (*inst, "Spinback");
+                auto x = savedXml (*inst);
+                CHECK (x != nullptr && x->getStringAttribute ("blocks") == "0:8:8 3:20:4 9:100:12 m512", "and every painted block and muted row (%s)",
+                       x ? x->getStringAttribute ("blocks").toRawUTF8() : "");
+            }
+
+            // a pad is a moment: a set saved while a pad is held opens with it let go
+            {
+                auto* spin = find (*inst, "Spinback Pad");
                 spin->setValueNotifyingHost (1.0f);
                 pump (20);
-                juce::MemoryBlock s; inst->getStateInformation (s);
-                auto ws = unwrap (s);
+                auto x = savedXml (*inst);
                 bool off = false;
-                if (ws.plugin != nullptr)
-                    for (auto* e : ws.plugin->getChildIterator())
-                        if (e->hasTagName ("PARAM") && e->getStringAttribute ("id") == "mv_spin") off = e->getDoubleAttribute ("value") < 0.5;
-                CHECK (ws.plugin != nullptr && ws.plugin->hasTagName ("GLIS"), "GLIS's own state is readable XML inside the VST3 state");
+                if (x != nullptr)
+                    for (auto* e : x->getChildIterator())
+                        if (e->hasTagName ("PARAM") && e->getStringAttribute ("id") == "fx_spin") off = e->getDoubleAttribute ("value") < 0.5;
+                CHECK (x != nullptr && x->hasTagName ("GLIS"), "GLIS's own state is readable XML inside the VST3 state");
                 CHECK (off, "a set saved with SPINBACK held stores it let go");
                 spin->setValueNotifyingHost (0.0f);
             }
@@ -406,11 +405,12 @@ int main (int argc, char** argv)
             if (ed)
             {
                 Head head; inst->setPlayHead (&head);
-                if (auto* fp = preset ("Backspin Tail")) applyState (*inst, fp->values);
-                play (*inst, sr, 512, 3.0, true, nullptr, 0.0, &head, [&] (int k, juce::MidiBuffer& m)
+                applyPreset (*inst, "Breakdown");
+                auto* glitchPad = find (*inst, "Glitch Pad");
+                play (*inst, sr, 512, 3.0, true, nullptr, 0.0, &head, [&] (int k, juce::MidiBuffer&)
                 {
-                    if (k == 30) m.addEvent (juce::MidiMessage::noteOn (1, 48, (juce::uint8) 100), 0);
-                    if (k == 80) m.addEvent (juce::MidiMessage::noteOff (1, 48), 0);
+                    if (k == 30) glitchPad->setValue (1.0f);
+                    if (k == 80) glitchPad->setValue (0.0f);
                     if (k % 4 == 0) pump (10);
                 });
                 ed->setSize (700, 661); pump (200);
@@ -424,7 +424,8 @@ int main (int argc, char** argv)
         inst.reset();
         pump (50);
     }
-    // sets and presets made with an older GLIS: its saved state, opened in this GLIS, plays sample for sample the same
+
+    // sets made with an older GLIS (0.5 or before) open as blocks and play
     if (argc > 2)
     {
         juce::OwnedArray<juce::PluginDescription> oldTypes;
@@ -438,65 +439,129 @@ int main (int argc, char** argv)
             auto newer = fm.createPluginInstance (*types[0], sr, 512, err);
             if (older != nullptr && newer != nullptr)
             {
-                std::printf ("  comparing with %s %s\n", oldTypes[0]->name.toRawUTF8(), oldTypes[0]->version.toRawUTF8());
-                auto render = [&] (juce::AudioPluginInstance& inst, bool pads)
+                std::printf ("  opening sets from %s %s\n", oldTypes[0]->name.toRawUTF8(), oldTypes[0]->version.toRawUTF8());
+                auto setNorm = [&] (const char* name, float v) { if (auto* p = find (*older, name)) p->setValue (v); };
+                auto choice = [&] (const char* name, int idx) { if (auto* p = find (*older, name)) p->setValue ((float) idx / (float) std::max (1, p->getNumSteps() - 1)); };
+                auto openInNew = [&]
                 {
-                    inst.prepareToPlay (sr, 512);
-                    Head head; inst.setPlayHead (&head);
-                    std::vector<float> out;
-                    juce::AudioBuffer<float> buf (bufferChannels (inst), 512);
-                    juce::MidiBuffer midi;
-                    for (int k = 0; k < (int) (sr * 6.0) / 512; ++k)
-                    {
-                        midi.clear();
-                        if (pads)
-                        {
-                            // tap and hold every pad in turn, GLITCH (F2) last
-                            static const int on[] = { 40, 80, 120, 160, 200, 240 }, len[] = { 30, 3, 25, 18, 1, 30 };
-                            for (int m = 0; m < 6; ++m)
-                            {
-                                if (k == on[m]) midi.addEvent (juce::MidiMessage::noteOn (1, 48 + m, (juce::uint8) 100), 100);
-                                if (k == on[m] + len[m]) midi.addEvent (juce::MidiMessage::noteOff (1, 48 + m), 300);
-                            }
-                        }
-                        fillInput (buf, mainChannels (inst), sr, (long long) k * 512, true);
-                        inst.processBlock (buf, midi);
-                        for (int i = 0; i < 512; ++i) { out.push_back (buf.getSample (0, i)); out.push_back (buf.getSample (std::min (1, buf.getNumChannels() - 1), i)); }
-                        head.ppq += 512 / sr * (head.bpm / 60.0);
-                    }
-                    inst.setPlayHead (nullptr);
-                    inst.releaseResources();
-                    return out;
+                    pump (20);
+                    juce::MemoryBlock saved; older->getStateInformation (saved);
+                    newer->setStateInformation (saved.getData(), (int) saved.getSize());
+                    pump (20);
+                    return savedXml (*newer);
                 };
-                int same = 0, total = 0; juce::String diff;
-                float worst = 0.0f;
-                for (const auto& fp : glis::factoryPresets())
+                auto hasLegacy = [] (const juce::XmlElement& x)
                 {
-                    for (bool pads : { false, true })
+                    for (auto* e : x.getChildIterator())
+                        if (e->hasTagName ("PARAM") && glis::legacy::isLegacyId (e->getStringAttribute ("id").toStdString())) return true;
+                    return false;
+                };
+
+                // a 1-bar set: points 5 to 8 (beat 2) at half speed, points 25 to 32 (beat 4) backwards, a RPT step and a GLCH step
+                choice ("Pattern", 0);
+                for (int i = 0; i < 32; ++i)
+                {
+                    const int q = i / 8;
+                    setNorm (("Point " + std::to_string (i + 1)).c_str(), glis::legacy::speedToLane (q == 1 ? 0.5f : (q == 3 ? -1.0f : 1.0f)));
+                }
+                choice ("Step 5", glis::legacy::chopRepeat);
+                choice ("Step 13", glis::legacy::chopGlitch);
+                auto x = openInNew();
+                const auto blocksText = x != nullptr ? x->getStringAttribute ("blocks").toStdString() : std::string();
+                const auto b = glis::Blocks::fromString (blocksText);
+                CHECK (x != nullptr && ! hasLegacy (*x) && x->getStringAttribute ("convertedFrom").isNotEmpty(), "an old set opens without its old lane and steps, marked as converted");
+                CHECK (b.isOn (glis::fxHalf, 12) && b.isOn (glis::fxRev, 28) && b.isOn (glis::fxRepeat, 8) && b.isOn (glis::fxGlitch, 24) && b.rowEmpty (glis::fxStop),
+                       "its slow beat, backwards beat, RPT and GLCH steps are now HALF, REVERSE, REPEAT and GLITCH blocks (%s)", blocksText.c_str());
+                {
+                    newer->prepareToPlay (sr, 512);
+                    Head head; newer->setPlayHead (&head);
+                    bool ok = true;
+                    const float pk = play (*newer, sr, 512, 4.0, true, &ok, 0.0, &head);
+                    newer->setPlayHead (nullptr);
+                    newer->releaseResources();
+                    CHECK (ok && pk > 0.02f && pk <= kPeakLimit, "and it plays (peak %.3f)", pk);
+                }
+                // opened again: converted once, not twice
+                {
+                    juce::MemoryBlock s; newer->getStateInformation (s);
+                    newer->setStateInformation (s.getData(), (int) s.getSize());
+                    pump (20);
+                    auto y = savedXml (*newer);
+                    CHECK (y != nullptr && y->getStringAttribute ("blocks").toStdString() == blocksText, "saved and opened again, the blocks stay exactly the same");
+                }
+
+                // twenty old sets with every old setting at random: each opens and plays cleanly
+                std::mt19937 rng (99);
+                int good = 0, converted = 0;
+                juce::String bad;
+                for (int n = 0; n < 20; ++n)
+                {
+                    for (auto* p : older->getParameters())
                     {
-                        ++total;
-                        applyState (*older, fp.values);
-                        juce::MemoryBlock saved; older->getStateInformation (saved);
-                        newer->setStateInformation (saved.getData(), (int) saved.getSize());
-                        pump (20);
-                        const auto a = render (*older, pads), b = render (*newer, pads);
-                        float d = 0.0f;
-                        for (size_t i = 0; i < std::min (a.size(), b.size()); ++i) d = std::max (d, std::abs (a[i] - b[i]));
-                        worst = std::max (worst, d);
-                        if (a.size() == b.size() && d == 0.0f) ++same; else if (diff.length() < 300) diff << fp.name << (pads ? " +pads" : "") << " (" << d << ") ";
+                        const auto nm = p->getName (64);
+                        if (nm.containsIgnoreCase ("put") || nm == "Bypass" || nm.startsWith ("MIDI CC")) continue;
+                        p->setValue (std::uniform_real_distribution<float> (0, 1) (rng));
                     }
+                    auto z = openInNew();
+                    const auto bz = glis::Blocks::fromString (z != nullptr ? z->getStringAttribute ("blocks").toStdString() : "");
+                    converted += (z != nullptr && ! hasLegacy (*z) && ! bz.empty()) ? 1 : 0;
+                    newer->prepareToPlay (sr, 512);
+                    Head head; newer->setPlayHead (&head);
+                    bool ok = true;
+                    const float pk = play (*newer, sr, 512, 3.0, true, &ok, 0.0, &head);
+                    newer->setPlayHead (nullptr);
+                    newer->releaseResources();
+                    if (ok && pk <= kPeakLimit) ++good; else bad << n << " (" << pk << ") ";
                 }
-                // and the check can see a change: the new glitch (JUMP) against the old one
+                CHECK (converted == 20, "%d of 20 random old sets turn into blocks", converted);
+                CHECK (good == 20, "%d of 20 random old sets play cleanly %s", good, bad.toRawUTF8());
+
+                // the older GLIS's own factory presets (a text file of them, written from its source), saved in a set and opened here
+                if (argc > 3)
                 {
-                    applyState (*older, {});
-                    applyState (*newer, { { "gl_mode", 1.0f } });
-                    const auto a = render (*older, true), b = render (*newer, true);
-                    float d = 0.0f;
-                    for (size_t i = 0; i < std::min (a.size(), b.size()); ++i) d = std::max (d, std::abs (a[i] - b[i]));
-                    CHECK (d > 0.01f, "the new JUMP glitch sounds different from the old one, so this comparison can hear a change (%.3f)", d);
+                    auto fresh = fm.createPluginInstance (*oldTypes[0], sr, 512, err);
+                    juce::MemoryBlock freshState; fresh->getStateInformation (freshState);
+                    juce::StringArray lines; lines.addLines (juce::File::getCurrentWorkingDirectory().getChildFile (argv[3]).loadFileAsString());
+                    std::vector<std::pair<juce::String, std::vector<std::pair<juce::String, double>>>> oldPresets;
+                    for (auto& l : lines)
+                    {
+                        if (l.startsWith ("# ")) oldPresets.push_back ({ l.substring (2), {} });
+                        else if (l.containsChar ('=') && ! oldPresets.empty())
+                            oldPresets.back().second.push_back ({ l.upToFirstOccurrenceOf ("=", false, false), l.fromFirstOccurrenceOf ("=", false, false).getDoubleValue() });
+                    }
+                    int opened = 0, played = 0, withBlocks = 0, missing = 0;
+                    juce::String badP;
+                    for (auto& [name, vals] : oldPresets)
+                    {
+                        auto ws = unwrap (freshState);
+                        if (ws.plugin == nullptr) break;
+                        for (auto& [id, v] : vals)
+                        {
+                            bool found = false;
+                            for (auto* e : ws.plugin->getChildIterator())
+                                if (e->hasTagName ("PARAM") && e->getStringAttribute ("id") == id) { e->setAttribute ("value", v); found = true; }
+                            if (! found) ++missing;
+                        }
+                        auto st = rewrap (ws);
+                        older->setStateInformation (st.getData(), (int) st.getSize());
+                        auto z = openInNew();
+                        const auto bz = glis::Blocks::fromString (z != nullptr ? z->getStringAttribute ("blocks").toStdString() : "");
+                        opened += (z != nullptr && ! hasLegacy (*z)) ? 1 : 0;
+                        withBlocks += bz.empty() ? 0 : 1;
+                        newer->prepareToPlay (sr, 512);
+                        Head head; newer->setPlayHead (&head);
+                        bool ok = true;
+                        const float pk = play (*newer, sr, 512, 4.0, true, &ok, 0.0, &head);
+                        newer->setPlayHead (nullptr);
+                        newer->releaseResources();
+                        if (ok && pk > 0.01f && pk <= kPeakLimit) ++played; else if (badP.length() < 300) badP << name << " (" << pk << ") ";
+                    }
+                    const int n = (int) oldPresets.size();
+                    CHECK (n >= 50 && missing == 0, "read %d presets from the older GLIS (%d settings it didn't know)", n, missing);
+                    CHECK (opened == n, "%d of %d of them open here with the old lane and steps gone", opened, n);
+                    CHECK (played == n, "%d of %d play cleanly %s", played, n, badP.toRawUTF8());
+                    std::printf ("  %d of %d came out with blocks painted (the rest only changed the sound)\n", withBlocks, n);
                 }
-                CHECK (same == total, "%d of %d older sets (every factory preset, with and without the pads) play sample for sample the same, worst %.6f %s",
-                       same, total, worst, diff.toRawUTF8());
             }
         }
     }

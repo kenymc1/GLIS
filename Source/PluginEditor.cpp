@@ -7,7 +7,7 @@ GlisAudioProcessorEditor::GlisAudioProcessorEditor (GlisAudioProcessor& p)
     : AudioProcessorEditor (&p), proc (p),
       length (p),
       input (p.apvts, "in_gain", "INPUT"), output (p.apvts, "out_gain", "OUTPUT"),
-      presetBar (p), lane (p), modes (p), grains (p), perform (p), colour (p), master (p), fx (p), bigKnobs (p), simpleMaster (p)
+      presetBar (p), seq (p), pads (p), modes (p), sound (p), dragOut (p)
 {
     setLookAndFeel (&lnf);
     board.setLookAndFeel (&lnf);
@@ -15,33 +15,20 @@ GlisAudioProcessorEditor::GlisAudioProcessorEditor (GlisAudioProcessor& p)
     addAndMakeVisible (board);
     Learnable::host() = this;
 
-    for (juce::Component* c : std::initializer_list<juce::Component*> { &length, &input, &output, &presetBar, &lane, &modes, &grains,
-                                                                         &perform, &colour, &master, &fx, &bigKnobs, &simpleMaster,
-                                                                         &simpleBtn, &fullBtn })
+    for (juce::Component* c : std::initializer_list<juce::Component*> { &length, &input, &output, &presetBar, &seq, &pads, &modes, &sound, &dragOut })
         board.addAndMakeVisible (c);
 
     for (auto* k : { &input, &output }) { k->titleSize = 7.5f; k->valueSize = 8.5f; k->titleH = 12; k->valueH = 13; }
-    for (auto* b : { &simpleBtn, &fullBtn })
-    {
-        styleChip (*b, 10.5f);
-        b->getProperties().set ("radius", 7.0);
-        b->setClickingTogglesState (false);
-    }
-    simpleBtn.setTooltip ("SIMPLE: five big knobs, the pads and your steps. Same sound, nothing is lost.");
-    fullBtn.setTooltip ("FULL: every lane and every control.");
-    simpleBtn.onClick = [this] { setView (true); };
-    fullBtn.onClick = [this] { setView (false); };
-    perform.onShowRow = [this] (int) { setView (false); lane.setEditLane (TimeLane::lanePads); };
 
     length.setBounds (528, 22, 134, 28);
     input.setBounds (834, 4, 58, 68);
     output.setBounds (910, 4, 58, 68);
     presetBar.setBounds (16, 82, 968, 26);
-    simpleBtn.setBounds (16, 120, 90, 28);
-    fullBtn.setBounds (111, 120, 90, 28);
-    fx.setBounds (16, 772, 968, 96);
-    simpleView = proc.isSimpleView();
-    layoutView();
+    seq.setBounds (16, 122, 968, 296);
+    pads.setBounds (16, 426, 968, 180);
+    modes.setBounds (16, 614, 968, 58);
+    sound.setBounds (16, 680, 968, 186);
+    dragOut.setBounds (790, 873, 194, 28);
 
     // the GLIS logo opens About: the version, and how to play GLIS from a MIDI controller
     logoHotspot.setTooltip ("About GLIS: the version, and how to play GLIS from a MIDI controller.");
@@ -94,53 +81,13 @@ AboutInfo GlisAudioProcessorEditor::makeAboutInfo()
     juce::StringArray eight;
     for (int k = 0; k < kNumControllerParams; ++k) eight.add (juce::String (paramDefs()[(size_t) k].name).toUpperCase());
     i.tips = {
-        { "SIMPLE or FULL.", "SIMPLE has five big knobs, the pads and your steps. FULL has every lane: pick ALL, FAST, SLOW, STOP, REVERSE, CHOPS or PADS on the left to edit it on its own." },
-        { "Eight knobs, ready to go.", "The FX row is what most keyboards' first eight knobs land on: " + eight.joinIntoString (", ") + ", in that order (Ableton Live's Configure, or your keyboard's plugin mode)." },
-        { "Moves on the keys.", "Play C to F in any octave (C2 to F2 in Live) for SPINBACK, BRAKE, HALF, REPEAT, REVERSE and GLITCH. Each pad's HOLD sets how long a tap plays." },
-        { "MIDI learn anything.", "Press MIDI at the top, click a control, then turn a knob or fader. Every chop step can be learned too." },
+        { "Paint it.", "Click or drag on a SEQUENCER row to paint a block. Its effect plays every time the pattern comes round. Right-click erases, a block's edge makes it longer." },
+        { "Hold it.", "Hold a pad to play its effect live. It lands on the beat and your DAW records it as automation. The dots open its settings, and they shape its blocks too." },
+        { "Eight knobs, ready to go.", "The SOUND knobs are what most keyboards' first eight knobs land on: " + eight.joinIntoString (", ") + ", in that order (Ableton Live's Configure, or your keyboard's plugin mode)." },
+        { "MIDI learn anything.", "Press MIDI at the top, click a control or a pad, then turn a knob or press a button." },
         { "Forget a knob.", "Right-click a control and pick Forget, or Clear all MIDI learn." }
     };
     return i;
-}
-
-void GlisAudioProcessorEditor::setView (bool simple)
-{
-    if (simple != proc.isSimpleView()) proc.setSimpleView (simple);
-    if (simple == simpleView && lane.isSimple() == simple) return;
-    simpleView = simple;
-    layoutView();
-}
-
-void GlisAudioProcessorEditor::layoutView()
-{
-    const bool s = simpleView;
-    simpleBtn.setToggleState (s, juce::dontSendNotification);
-    fullBtn.setToggleState (! s, juce::dontSendNotification);
-    lane.setSimple (s);
-    perform.setSimple (s);
-    grains.setVisible (! s);
-    colour.setVisible (! s);
-    master.setVisible (! s);
-    bigKnobs.setVisible (s);
-    simpleMaster.setVisible (s);
-    if (s)
-    {
-        lane.setBounds (16, 154, 968, 166);
-        modes.setBounds (16, 327, 968, 62);
-        perform.setBounds (16, 395, 968, 128);
-        bigKnobs.setBounds (16, 530, 778, 236);
-        simpleMaster.setBounds (802, 530, 182, 236);
-    }
-    else
-    {
-        lane.setBounds (16, 154, 968, 246);
-        perform.setBounds (16, 405, 968, 98);
-        modes.setBounds (16, 510, 968, 62);
-        grains.setBounds (16, 578, 326, 188);
-        colour.setBounds (348, 578, 298, 188);
-        master.setBounds (652, 578, 332, 188);
-    }
-    board.repaint();
 }
 
 // ---------------------------------------------------------------------------- LENGTH
@@ -210,8 +157,6 @@ void GlisAudioProcessorEditor::learnMenu (const std::string& id, juce::Component
     const int cc = proc.ccFor (id);
     m.addItem (1, "MIDI learn: turn a knob to move this");
     if (cc >= 0) m.addItem (2, "Forget CC " + juce::String (cc));
-    const bool pad = id.rfind ("mv_", 0) == 0 || id == "move_key";
-    if (pad) m.addItem (4, "Learn the pad key: play the key you want for SPINBACK");
     m.addSeparator();
     m.addItem (3, "Clear all MIDI learn");
     juce::Component::SafePointer<GlisAudioProcessorEditor> safe (this);
@@ -222,7 +167,6 @@ void GlisAudioProcessorEditor::learnMenu (const std::string& id, juce::Component
         if (r == 1) safe->proc.learnFor (pid);
         if (r == 2) safe->proc.forget (pid);
         if (r == 3) safe->proc.clearMidiMap();
-        if (r == 4) safe->proc.learnPadKey (true);
         safe->overlay.repaint();
     });
 }
@@ -230,14 +174,12 @@ void GlisAudioProcessorEditor::learnMenu (const std::string& id, juce::Component
 void GlisAudioProcessorEditor::timerCallback()
 {
     presetBar.refresh();
-    if (proc.isSimpleView() != simpleView) { simpleView = proc.isSimpleView(); layoutView(); }
     length.update();
-    lane.update();
+    seq.update();
+    pads.update();
     modes.update();
-    perform.update();
-    fx.update();
-    if (simpleView) bigKnobs.update();
-    else { grains.update(); colour.update(); master.update(); }
+    sound.update();
+    dragOut.update();
 
     auto& e = proc.getEngine();
     const juce::String t1 = juce::String (e.bpm.load(), 1);
@@ -246,10 +188,9 @@ void GlisAudioProcessorEditor::timerCallback()
     auto i = hoverText();
     if (i.isEmpty())
         i = proc.isLearning() ? "MIDI LEARN is on: click a control, then turn a knob on your keyboard. Press MIDI again when you're done."
-            : (simpleView ? "SIMPLE: pick a shape, click the steps, hold the pads. The big knobs move several things at once."
-                          : lane.editHint());
+            : juce::String ("Paint blocks, or hold a pad to play it live. A pad's dots open its settings. Numbers 1 to 8 are your keyboard's knobs.");
     if (t1 != tempoText || sync != tempoSync || sig != sigText) { tempoText = t1; tempoSync = sync; sigText = sig; board.repaint (676, 18, 130, 44); }
-    if (i != info) { info = i; board.repaint (16, 876, 968, 24); }
+    if (i != info) { info = i; board.repaint (16, 876, 768, 24); }
 
     // MIDI learn marks
     bool changed = proc.isLearning() != learning || proc.getLearnTarget() != learnTarget;
@@ -289,28 +230,6 @@ void GlisAudioProcessorEditor::LearnOverlay::paint (juce::Graphics& g)
             text (g, tr.getCentreX(), tr.getY() + 1.5f, tag, col::onInk, 6.5f, W::bold, 0, 0.6f);
         }
     }
-    // a lane point or chop step waiting for a knob
-    if (target >= 0 && target < (int) defs.size())
-    {
-        const auto& id = defs[(size_t) target].id;
-        const bool pt = id.rfind ("lane_", 0) == 0, st = id.rfind ("chop_", 0) == 0;
-        if (pt || st)
-        {
-            const int n = std::stoi (id.substr (5)) - 1;
-            juce::Rectangle<float> r;
-            if (pt)
-            {
-                const float x1 = ed.lane.xOf ((double) n / kNumPoints), w = ed.lane.xOf (1.0 / kNumPoints) - ed.lane.xOf (0.0);
-                r = { (float) ed.lane.getX() + x1 - w * 0.5f, (float) ed.lane.getY() + ed.lane.gy, w, ed.lane.gh };
-            }
-            else
-                r = ed.lane.stepCell (n).translated ((float) ed.lane.getX(), (float) ed.lane.getY());
-            g.setColour (col::acc.withAlpha (0.3f));
-            g.fillRoundedRectangle (r, 3.0f);
-            g.setColour (col::acc);
-            g.drawRoundedRectangle (r, 3.0f, 1.4f);
-        }
-    }
 }
 
 void GlisAudioProcessorEditor::paintBoard (juce::Graphics& g)
@@ -327,13 +246,10 @@ void GlisAudioProcessorEditor::paintBoard (juce::Graphics& g)
     text (g, 262.0f, 18.0f, "BEND TIME. CHOP IT. SPIN IT BACK.", col::ink, 9.5f, W::extraBold, -1, 1.7f);
     g.setGradientFill (col::orange ({ 262.0f, 35.0f, 98.0f, 2.0f }));
     g.fillRoundedRectangle (262.0f, 35.0f, 98.0f, 2.0f, 1.0f);
-    text (g, 262.0f, 44.0f, "speed  +  chops  +  grains  +  colour", col::muted, 8.5f, W::regular);
+    text (g, 262.0f, 44.0f, "paint it, hold it, bend it", col::muted, 9.0f, W::regular);
 
     smallLabel (g, 528.0f, 9.0f, "LENGTH");
     text (g, 528.0f, 56.0f, "bars, follows your song", col::muted, 7.5f, W::regular);
-
-    text (g, 216.0f, 128.5f, simpleView ? "Five big knobs, the pads and your steps. Tap FULL for every lane and control, nothing is lost."
-                                        : "Every lane, every control. SIMPLE is one tap away and plays the same sound.", col::label, 9.0f, W::regular);
 
     smallLabel (g, 676.0f, 9.0f, "TEMPO");
     {
@@ -351,7 +267,7 @@ void GlisAudioProcessorEditor::paintBoard (juce::Graphics& g)
 
     // info bar
     {
-        const juce::Rectangle<float> r (16.0f, 876.0f, 968.0f, 22.0f);
+        const juce::Rectangle<float> r (16.0f, 876.0f, 766.0f, 22.0f);
         g.setColour (col::panel);
         g.fillRoundedRectangle (r, 7.0f);
         g.setColour (col::edge);

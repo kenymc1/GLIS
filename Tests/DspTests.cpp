@@ -1,11 +1,11 @@
-// GLIS - sound engine tests. Run: ./GlisDspTests  (exit code 0 = all passed)
+// GLIS - sound engine tests (0.6). Run: ./GlisDspTests  (exit code 0 = all passed)
 #include "dsp/Engine.h"
 #include "dsp/Recorder.h"
 #include "dsp/Bounce.h"
 #include "dsp/Modes.h"
-#include "Shapes.h"
-#include <set>
+#include "legacy/Convert.h"
 #include <cstring>
+#include <set>
 #include <cstdio>
 #include <functional>
 #include <random>
@@ -17,6 +17,8 @@ static int failures = 0, checks = 0;
 
 constexpr double kSr = 48000.0;
 constexpr int kBlock = 512;
+constexpr int beat = 24000, bar = 4 * beat;   // 120 bpm at 48 kHz
+constexpr int cellS = beat / 8;               // one 1/32 note
 
 static EngineParams cleanParams()
 {
@@ -25,10 +27,13 @@ static EngineParams cleanParams()
     return p;
 }
 
+/** What the engine said after each block. */
+struct Seen { std::vector<int> fx, pads, waiting; std::vector<float> speed; std::vector<double> lag; };
+
 /** Runs `seconds` of a signal through a fresh engine at 120 bpm with the host playing from bar 1.
-    before(block, p, t, moves) may change things before each block. Returns the output (stereo). */
+    before(block, p, t) may change things before each block. Returns the output (stereo). */
 static juce::AudioBuffer<float> run (Engine& e, EngineParams p, double seconds, std::function<float (int)> signal,
-                                     std::function<void (int, EngineParams&, Transport&, MoveEvents&)> before = {})
+                                     std::function<void (int, EngineParams&, Transport&)> before = {}, Seen* seen = nullptr)
 {
     e.prepare (kSr, kBlock);
     Transport t; t.hasHost = true; t.playing = true; t.bpm = 120.0; t.ppq = 0.0;
@@ -40,14 +45,21 @@ static juce::AudioBuffer<float> run (Engine& e, EngineParams p, double seconds, 
         const int len = std::min (kBlock, n - start);
         juce::AudioBuffer<float> view (blockBuf.getArrayOfWritePointers(), 2, len);
         for (int i = 0; i < len; ++i) { const float x = signal (start + i); view.setSample (0, i, x); view.setSample (1, i, x); }
-        MoveEvents mv;
         t.ppq = (double) start / kSr * 2.0;   // 120 bpm: 2 quarter notes a second
-        if (before) before (b, p, t, mv);
-        e.process (view, p, t, mv);
+        if (before) before (b, p, t);
+        e.process (view, p, t);
         for (int c = 0; c < 2; ++c) out.copyFrom (c, start, view, c, 0, len);
+        if (seen != nullptr)
+        {
+            seen->fx.push_back (e.fxActive.load()); seen->pads.push_back (e.padsActive.load()); seen->waiting.push_back (e.padsWaiting.load());
+            seen->speed.push_back (e.speedNow.load()); seen->lag.push_back (e.currentLag());
+        }
     }
     return out;
 }
+
+/** The block index a sample falls in. */
+static int blk (int sample) { return sample / kBlock; }
 
 static float rms (const juce::AudioBuffer<float>& b, int from, int to)
 {
@@ -67,6 +79,33 @@ static float pitchOf (const juce::AudioBuffer<float>& b, int from, int to)
     return (float) ((crossings - 1) * kSr / (double) (last - first));
 }
 
+/** Frequency by autocorrelation (better when grains splice the wave). */
+static float pitchAc (const juce::AudioBuffer<float>& b, int from, int to)
+{
+    const float* x = b.getReadPointer (0);
+    int best = 0; double bestV = -1.0e9;
+    for (int lag = 120; lag < 330; ++lag)
+    {
+        double v = 0.0;
+        for (int i = from; i + lag < to; i += 2) v += (double) x[i] * x[i + lag];
+        if (v > bestV) { bestV = v; best = lag; }
+    }
+    return best > 0 ? (float) (kSr / best) : 0.0f;
+}
+
+static bool allFinite (const juce::AudioBuffer<float>& b, float& peak)
+{
+    bool ok = true; peak = 0.0f;
+    for (int c = 0; c < b.getNumChannels(); ++c)
+        for (int i = 0; i < b.getNumSamples(); ++i)
+        {
+            const float v = b.getSample (c, i);
+            ok = ok && std::isfinite (v);
+            peak = std::max (peak, std::abs (v));
+        }
+    return ok;
+}
+
 static auto sine (float hz, float amp = 0.5f) { return [hz, amp] (int i) { return amp * (float) std::sin (2.0 * 3.141592653589793 * hz * i / kSr); }; }
 
 /** Plays `seconds` through an engine and the drag-out recorder. where(sampleIndex, t) sets the song position per block. */
@@ -84,7 +123,7 @@ static void runRecorded (Engine& e, Recorder& rec, double seconds, std::function
         juce::AudioBuffer<float> view (blockBuf.getArrayOfWritePointers(), 2, len);
         for (int i = 0; i < len; ++i) { const float x = signal (start + i); view.setSample (0, i, x); view.setSample (1, i, x); }
         where (start, t);
-        e.process (view, p, t, {});
+        e.process (view, p, t);
         rec.write (view.getReadPointer (0), view.getReadPointer (1), len, e.patternStartAt, e.clockJumped,
                    e.bpm.load(), e.barsNow, e.sigNum.load(), e.sigDen.load(), e.hostSync.load());
     }
@@ -98,212 +137,378 @@ static float takeRms (const Recorder::Take& t, int from, int to)
     return (float) std::sqrt (s / std::max (1, to - from));
 }
 
+/** True when bit e was on in every block from sample a to sample b. */
+static bool onThrough (const Seen& s, int e, int a, int b)
+{
+    for (int k = blk (a); k <= blk (b) && k < (int) s.fx.size(); ++k) if (((s.fx[(size_t) k] >> e) & 1) == 0) return false;
+    return true;
+}
+static bool offThrough (const Seen& s, int e, int a, int b)
+{
+    for (int k = blk (a); k <= blk (b) && k < (int) s.fx.size(); ++k) if (((s.fx[(size_t) k] >> e) & 1) != 0) return false;
+    return true;
+}
+
 int main()
 {
-    const int beat = (int) (kSr * 0.5);   // 120 bpm
-    const int bar = beat * 4;
-
-    std::printf ("Normal speed passes your track through\n");
+    std::printf ("Blocks: painting, erasing and saving\n");
     {
-        Engine e;
-        auto in = sine (440.0f);
-        auto out = run (e, cleanParams(), 2.0, in);
-        double err = 0.0, ref = 0.0;
-        for (int i = beat; i < 3 * beat; ++i)
-        {
-            const float x = in (i - Engine::kLatency);
-            err += std::pow (out.getSample (0, i) - x, 2.0); ref += x * x;
-        }
-        const float snr = (float) (10.0 * std::log10 (ref / std::max (1.0e-20, err)));
-        CHECK (snr > 40.0f, "lane at 1x is clean (%.1f dB signal to error)", snr);
+        Blocks b;
+        CHECK (b.empty() && b.blockCount() == 0, "a new SEQUENCER is empty");
+        b.addBlock (fxStop, 8, 8);
+        b.addBlock (fxStop, 16, 4);   // right beside it: still two blocks
+        CHECK (b.blocksOf (fxStop).size() == 2, "two blocks side by side stay two blocks");
+        int f = 0, l = 0;
+        CHECK (b.blockAt (fxStop, 12, f, l) && f == 8 && l == 8, "a cell knows its block (first %d, length %d)", f, l);
+        b.eraseRange (fxStop, 10, 2);
+        const auto v = b.blocksOf (fxStop);
+        CHECK (v.size() == 3 && v[0] == std::make_pair (8, 2) && v[1] == std::make_pair (12, 4) && v[2] == std::make_pair (16, 4),
+               "erasing the middle of a block leaves its two ends as blocks");
+        b.addBlock (fxStop, 6, 12);
+        CHECK (b.blocksOf (fxStop).size() == 2 && b.blocksOf (fxStop)[0] == std::make_pair (6, 12), "painting over blocks replaces them");
+        b.addBlock (fxCrush, 500, 40);
+        CHECK (b.blocksOf (fxCrush)[0] == std::make_pair (500, 12), "a block can't run past bar 16");
+        b.setMuted (fxGlitch, true);
+        const auto text = b.toString();
+        CHECK (Blocks::fromString (text) == b, "blocks and mutes save and load exactly (%s)", text.c_str());
+        const auto junk = Blocks::fromString ("x 99:3:4 2:-5:4 3:600:2 4:2:0 m99999 ::: 5:1:3");
+        CHECK (junk.blockCount() == 1 && junk.isOn (5, 2), "a damaged save loads what it can and ignores the rest");
+        b.clear();
+        CHECK (b.empty() && b.muted == 0, "CLEAR empties every row");
     }
 
-    std::printf ("Half speed falls behind, and the pattern snaps it back\n");
+    std::printf ("\nNothing painted: your sound passes through\n");
     {
-        Engine e;
-        auto p = cleanParams();
-        p.pattern = 0;   // 1 bar
-        p.lane.fill (speedToLane (0.5f));
-        double lagHalfBar = 0.0, lagAfterWrap = 0.0;
-        run (e, p, 2.5, sine (220.0f), [&] (int b, EngineParams&, Transport&, MoveEvents&)
-        {
-            const int sampleAt = b * kBlock;
-            if (sampleAt / kBlock == (bar / 2) / kBlock) lagHalfBar = e.currentLag();
-            if (sampleAt / kBlock == (bar + beat / 4) / kBlock) lagAfterWrap = e.currentLag();
-        });
-        CHECK (std::abs (lagHalfBar - bar / 4.0) < 0.02 * bar, "half a bar at 0.5x is a quarter bar behind (%.0f of %.0f samples)", lagHalfBar, bar / 4.0);
-        CHECK (lagAfterWrap < 0.1 * bar, "a new pattern starts close to now again (%.0f samples behind)", lagAfterWrap);
+        Engine e; Seen s;
+        auto out = run (e, cleanParams(), 2.0, sine (220.0f), {}, &s);
+        CHECK (std::abs (pitchOf (out, beat, 3 * beat) - 220.0f) < 1.0f, "same pitch (%.2f Hz)", pitchOf (out, beat, 3 * beat));
+        CHECK (std::abs (rms (out, beat, 3 * beat) - 0.3536f) < 0.03f, "same level (rms %.3f)", rms (out, beat, 3 * beat));
+        bool none = true;
+        for (auto x : s.fx) none = none && x == 0;
+        CHECK (none, "no effect plays");
     }
 
-    std::printf ("TAPE bends pitch, KEEP KEY keeps it\n");
+    // a one-beat block on beat 2 of every effect: it plays through its block, stops after, the sound is sane, and with
+    // CATCH UP the track is back in time with the song within a 1/16 of the block's end
+    std::printf ("\nEvery effect plays through its block and lets go after\n");
+    for (int fx = 0; fx < kNumFx; ++fx)
     {
-        auto p = cleanParams();
-        p.lane.fill (speedToLane (0.5f));
-        Engine e1, e2;
-        auto tape = run (e1, p, 1.0, sine (440.0f));
-        p.keepKey = true;
-        auto keep = run (e2, p, 1.0, sine (440.0f));
-        const float ft = pitchOf (tape, beat / 2, beat), fk = pitchOf (keep, beat / 2, beat);
-        CHECK (std::abs (ft - 220.0f) < 12.0f, "TAPE at half speed plays an octave down (%.1f Hz)", ft);
-        CHECK (std::abs (fk - 440.0f) < 15.0f, "KEEP KEY at half speed stays at 440 Hz (%.1f Hz)", fk);
-        p.lane.fill (kLaneNormal); p.pitchSt = 12.0f;
-        Engine e3;
-        auto up = run (e3, p, 1.0, sine (440.0f));
-        const float fu = pitchOf (up, beat / 2, beat);
-        CHECK (std::abs (fu - 880.0f) < 25.0f, "PITCH +12 plays an octave up (%.1f Hz)", fu);
-    }
-
-    std::printf ("Chop steps\n");
-    {
-        auto p = cleanParams();
-        p.chop[4] = chopGate;   // 2-bar pattern: step 4 is beat 2 (a 1/16 step is an eighth of a beat... 1/16 note = quarter beat)
-        Engine e;
-        auto out = run (e, p, 2.0, sine (300.0f));
-        const int stepLen = beat / 4;
-        const float gated = rms (out, 4 * stepLen + stepLen / 4, 5 * stepLen - stepLen / 8);
-        const float open = rms (out, 2 * stepLen, 3 * stepLen);
-        CHECK (gated < 0.02f * open, "GATE cuts its step (%.4f against %.4f)", gated, open);
-
-        auto p2 = cleanParams();
-        p2.chop[6] = chopRepeat;
-        Engine e2;
-        double lagIn = -1.0;
-        run (e2, p2, 1.0, sine (300.0f), [&] (int b, EngineParams&, Transport&, MoveEvents&)
-        {
-            if (b * kBlock > 6 * stepLen + 600 && lagIn < 0.0) lagIn = e2.currentLag();
-        });
-        CHECK (std::abs (lagIn - stepLen) < 2.0, "RPT jumps back one step (%.0f samples, a step is %d)", lagIn, stepLen);
-
-        auto p3 = cleanParams();
-        p3.chop[2] = chopSkip;
-        Engine e3;
-        float sp = 0.0f;
-        run (e3, p3, 0.5, sine (300.0f), [&] (int b, EngineParams&, Transport&, MoveEvents&)
-        {
-            if (b * kBlock > 2 * stepLen + 1000 && b * kBlock < 3 * stepLen - 600) sp = e3.speedNow.load();
-        });
-        CHECK (std::abs (sp - 2.0f) < 0.05f, "SKIP races through its step at 2x (%.2fx)", sp);
-    }
-
-    std::printf ("Moves\n");
-    {
-        auto p = cleanParams();
-        p.quantise = 0;
-        Engine e;
-        float during = 0.0f, after = 0.0f;
-        double lagAfter = -1.0;
-        run (e, p, 2.0, sine (300.0f), [&] (int b, EngineParams&, Transport&, MoveEvents& mv)
-        {
-            const int at = b * kBlock;
-            if (at == 20 * kBlock) mv.add (0, 4, true);    // REVERSE on
-            if (at == 60 * kBlock) during = e.speedNow.load();
-            if (at == 80 * kBlock) mv.add (0, 4, false);
-            if (at == 82 * kBlock) { after = e.speedNow.load(); lagAfter = e.currentLag(); }
-        });
-        CHECK (std::abs (during + 1.0f) < 0.02f, "REVERSE plays backwards while held (%.2fx)", during);
-        CHECK (std::abs (after - 1.0f) < 0.05f && lagAfter < 2.0, "letting go snaps back to the lane (%.2fx, %.0f samples behind)", after, lagAfter);
-
-        auto pq = cleanParams();
-        pq.quantise = 3;   // 1/4
-        Engine e2;
-        int waitingAt = 0, activeAt = 0;
-        run (e2, pq, 1.0, sine (300.0f), [&] (int b, EngineParams&, Transport&, MoveEvents& mv)
-        {
-            const int at = b * kBlock;
-            if (at == 10 * kBlock) mv.add (0, 2, true);   // HALF, a little after the first beat started
-            if (at == 12 * kBlock) waitingAt = e2.movesWaiting.load() & 4;
-            if (at == 50 * kBlock) activeAt = e2.movesActive.load() & 4;
-        });
-        CHECK (waitingAt != 0 && activeAt != 0, "QUANTISE holds a pad until the next beat, then plays it");
-
-        auto pb = cleanParams();
-        pb.quantise = 0;
-        Engine e3;
-        float braked = 1.0f;
-        auto out = run (e3, pb, 2.0, sine (300.0f), [&] (int b, EngineParams& pp, Transport&, MoveEvents&)
-        {
-            pp.movePressed[1] = b >= 10;   // BRAKE from the screen
-            if (b * kBlock == 10 * kBlock + 2 * ((beat / kBlock) * kBlock)) braked = e3.speedNow.load();
-        });
-        const float tail = rms (out, 10 * kBlock + beat + beat / 2, 10 * kBlock + 2 * beat);
-        CHECK (std::abs (braked) < 0.02f && tail < 0.01f, "BRAKE stops over a beat and goes quiet (%.3fx, rms %.4f)", braked, tail);
-
-        auto pl = cleanParams();
-        pl.latch = true; pl.quantise = 0;
-        Engine e4;
-        int latchedOn = 0, latchedOff = 1;
-        run (e4, pl, 1.0, sine (300.0f), [&] (int b, EngineParams&, Transport&, MoveEvents& mv)
-        {
-            if (b == 5) { mv.add (0, 3, true); mv.add (100, 3, false); }
-            if (b == 20) latchedOn = e4.movesActive.load() & 8;
-            if (b == 30) { mv.add (0, 3, true); mv.add (100, 3, false); }
-            if (b == 40) latchedOff = e4.movesActive.load() & 8;
-        });
-        CHECK (latchedOn != 0 && latchedOff == 0, "LATCH: one press on, the next press off");
-    }
-
-    std::printf ("Master\n");
-    {
-        auto p = cleanParams();
-        p.lane.fill (speedToLane (0.0f));   // stopped: the warped sound goes quiet
-        p.lowKeepHz = 200.0f;
-        Engine e1, e2;
-        auto low = run (e1, p, 1.0, sine (50.0f));
-        auto high = run (e2, p, 1.0, sine (3000.0f));
-        const float rl = rms (low, beat, 2 * beat), rh = rms (high, beat, 2 * beat);
-        CHECK (rl > 0.25f && rh < 0.02f, "LOW KEEP keeps the bass dry under a stop (50 Hz %.3f, 3 kHz %.4f)", rl, rh);
-
-        auto pm = cleanParams();
-        pm.mix = 0.0f;
-        Engine e3;
-        auto in = sine (440.0f);
-        auto dry = run (e3, pm, 0.5, in);
-        float maxErr = 0.0f;
-        for (int i = 2000; i < 20000; ++i) maxErr = std::max (maxErr, std::abs (dry.getSample (0, i) - in (i - Engine::kLatency)));
-        CHECK (maxErr < 1.0e-4f, "MIX 0%% is the dry track, lined up (max error %.6f)", maxErr);
-    }
-
-    std::printf ("Everything at once stays safe\n");
-    {
-        std::mt19937 rng (3);
-        std::uniform_real_distribution<float> u (0.0f, 1.0f);
-        auto p = cleanParams();
-        Engine e;
-        bool finite = true;
+        Blocks b; b.addBlock (fx, 8, 8);
+        auto p = cleanParams(); p.blocks = &b; p.bars = 1;
+        Engine e; Seen s;
+        auto out = run (e, p, 4.5, sine (220.0f), {}, &s);
         float peak = 0.0f;
-        auto noise = [&rng] (int) { static std::uniform_real_distribution<float> d (-0.5f, 0.5f); return d (rng); };
-        auto out = run (e, p, 20.0, noise, [&] (int b, EngineParams& pp, Transport&, MoveEvents& mv)
+        const bool fin = allFinite (out, peak);
+        const bool during = onThrough (s, fx, beat + kBlock, 2 * beat - kBlock);
+        const bool before = offThrough (s, fx, kBlock, beat - kBlock);
+        const bool after = offThrough (s, fx, 2 * beat + kBlock, 3 * beat);
+        const bool again = onThrough (s, fx, bar + beat + kBlock, bar + 2 * beat - kBlock);
+        // back in time: by beat 3 and a 1/16 (plus STOP's start-up, which glides back over its own time)
+        const int backBy = 2 * beat + beat / 4 + (fx == fxStop ? beat / 2 : 0) + 2 * kBlock;
+        const double lagBack = s.lag[(size_t) blk (backBy)];
+        CHECK (fin && peak < 3.0f && during && before && after && again && std::abs (lagBack) < 2.0,
+               "%-8s on for its beat, off around it, again next bar; back in time after (%.1f samples late), peak %.2f",
+               fxName (fx), lagBack, peak);
+    }
+
+    std::printf ("\nWhat each effect does to the sound\n");
+    {
+        auto one = [] (int fx, std::function<void (EngineParams&)> set, Seen& s, int bars = 1)
         {
-            if (b % 40 == 0)
+            static Blocks b; b.clear(); b.addBlock (fx, 8, 16);   // beats 2 and 3
+            auto p = cleanParams(); p.blocks = &b; p.bars = bars;
+            if (set) set (p);
+            Engine e;
+            return run (e, p, 2.5, sine (220.0f), {}, &s);
+        };
+        {
+            Seen s;
+            auto out = one (fxStop, [] (EngineParams& p) { p.stopLen = 1; p.stopStart = 0; }, s);   // a 1/4 stop
+            const float mid = s.speed[(size_t) blk (beat + beat / 2)], end = s.speed[(size_t) blk (2 * beat + beat / 2)];
+            CHECK (mid > 0.05f && mid < 0.95f && end < 0.02f, "STOP slows the tape (speed %.2f half way) to a halt (%.3f)", mid, end);
+            CHECK (pitchOf (out, beat + beat / 4, beat + beat / 2) < 200.0f, "the pitch falls with it, like a tape (%.0f Hz)", pitchOf (out, beat + beat / 4, beat + beat / 2));
+            CHECK (rms (out, 2 * beat + beat / 4, 3 * beat - kBlock) < 0.02f, "and it's quiet once the tape has stopped (rms %.4f)", rms (out, 2 * beat + beat / 4, 3 * beat - kBlock));
+            CHECK (rms (out, 3 * beat + beat / 4, 4 * beat) > 0.25f, "then the sound is back after the block");
+        }
+        {
+            Seen s;
+            auto out = one (fxStop, [] (EngineParams& p) { p.stopLen = 1; p.stopStart = 3; }, s);   // START UP 1/8
+            const float rising = s.speed[(size_t) blk (3 * beat + beat / 4)];
+            CHECK (rising > 0.05f && rising < 0.95f, "START UP: the tape speeds back up after a stop (speed %.2f on the way)", rising);
+        }
+        {
+            Seen s;
+            auto out = one (fxHalf, [] (EngineParams& p) { p.halfSpeed = 0; p.halfGlide = 0; }, s);
+            const float hz = pitchOf (out, beat + beat / 4, 3 * beat - beat / 4);
+            CHECK (std::abs (hz - 110.0f) < 4.0f, "HALF plays at half speed, an octave down (%.1f Hz)", hz);
+        }
+        {
+            Seen s;
+            auto out = one (fxHalf, [] (EngineParams& p) { p.halfSpeed = 0; p.halfGlide = 0; p.halfKey = true; }, s);
+            const float hz = pitchAc (out, beat + beat / 4, beat + beat / 4 + 9600);
+            CHECK (std::abs (hz - 220.0f) < 8.0f && s.speed[(size_t) blk (2 * beat)] < 0.6f, "HALF with KEEP KEY: half speed, same key (%.1f Hz)", hz);
+        }
+        {
+            Seen s;
+            one (fxRev, {}, s);
+            CHECK (s.speed[(size_t) blk (2 * beat)] < -0.9f, "REVERSE runs backwards (speed %.2f)", s.speed[(size_t) blk (2 * beat)]);
+        }
+        {
+            Seen s;
+            one (fxSpin, [] (EngineParams& p) { p.spinSpeed = 3.0f; }, s);
+            float least = 1.0f;
+            for (int k = blk (beat); k < blk (3 * beat); ++k) least = std::min (least, s.speed[(size_t) k]);
+            CHECK (least < -2.0f, "SPINBACK whips backwards fast (speed down to %.2f)", least);
+        }
+        {
+            // the sound stops on beat 2, FREEZE holds the moment
+            static Blocks b; b.clear(); b.addBlock (fxFreeze, 8, 16);
+            auto p = cleanParams(); p.blocks = &b; p.bars = 1; p.frzFade = 0;
+            Engine e;
+            auto out = run (e, p, 2.0, [] (int i) { return i < beat + beat / 2 ? sine (220.0f) (i) : 0.0f; });
+            CHECK (rms (out, 2 * beat, 3 * beat - kBlock) > 0.05f, "FREEZE keeps sounding after the sound stops (rms %.3f)", rms (out, 2 * beat, 3 * beat - kBlock));
+            CHECK (rms (out, 3 * beat + beat / 2, 4 * beat) < 0.01f, "and lets it go after its block");
+        }
+        {
+            // a short click on beat 2 only: REPEAT plays it again and again through its block
+            static Blocks b; b.clear(); b.addBlock (fxRepeat, 8, 16);
+            auto p = cleanParams(); p.blocks = &b; p.bars = 1; p.repSlice = 2; p.repDecay = 0.0f;   // 1/16 slices
+            Engine e;
+            auto click = [] (int i) { const int k = i - beat; return (k >= 0 && k < 600) ? 0.6f * (float) std::sin (k * 0.13) : 0.0f; };
+            auto out = run (e, p, 1.8, click);
+            int hits = 0;
+            for (int k = 1; k < 8; ++k) hits += rms (out, beat + k * beat / 4, beat + k * beat / 4 + 600) > 0.1f ? 1 : 0;
+            CHECK (hits >= 6, "REPEAT plays the first 1/16 over and over (%d of 7 repeats heard)", hits);
+        }
+        {
+            // 1/16 bursts: crushed on the first 1/16 of each 1/8, clean on the second
+            Seen s;
+            auto out = one (fxCrush, [] (EngineParams& p) { p.crBits = 3.0f; p.crRate = 4000.0f; p.crMix = 1.0f; p.crBurst = 1; }, s);
+            const auto dry = sine (220.0f);
+            auto err = [&] (int a, int b) { double d = 0.0; for (int i = a; i < b; ++i) { const double x = out.getSample (0, i) - dry (i - Engine::kLatency); d += x * x; } return (float) std::sqrt (d / (b - a)); };
+            const int s16 = beat / 4;
+            const float on = err (2 * beat + 600, 2 * beat + s16 - 600), off = err (2 * beat + s16 + 600, 2 * beat + 2 * s16 - 600);
+            CHECK (on > 0.05f && off < 0.01f, "CRUSH crunches in 1/16 bursts (crushed %.3f, between bursts %.4f)", on, off);
+        }
+        for (int fx : { (int) fxShuffle, (int) fxScratch, (int) fxGlitch, (int) fxStretch })
+        {
+            Seen s;
+            auto out = one (fx, {}, s);
+            float d = 0.0f;
+            const auto dry = sine (220.0f);
+            for (int i = beat + beat / 4; i < 3 * beat - beat / 4; ++i) d = std::max (d, std::abs (out.getSample (0, i) - dry (i - Engine::kLatency)));
+            CHECK (d > 0.1f && rms (out, 3 * beat + beat / 2, 4 * beat) > 0.25f, "%s changes the sound in its block and gives it back after", fxName (fx));
+        }
+        {
+            // GLITCH with a seed and LOCK plays the same every time
+            auto play = [] (int seed)
             {
-                for (auto& l : pp.lane) l = u (rng);
-                for (auto& c : pp.chop) c = (int) (u (rng) * 5.0f) % 5;
-                pp.speedDepth = 2.0f * u (rng); pp.sizeMs = 10.0f + 490.0f * u (rng); pp.smooth = u (rng); pp.scatter = u (rng);
-                pp.pitchSt = -24.0f + 48.0f * u (rng); pp.regrab = u (rng); pp.width = 2.0f * u (rng); pp.keepKey = u (rng) < 0.5f;
-                pp.tapeOn = u (rng) < 0.5f; pp.crushOn = u (rng) < 0.5f; pp.filterOn = u (rng) < 0.5f; pp.echoOn = u (rng) < 0.5f;
-                pp.echoAmt = u (rng); pp.crushAmt = u (rng); pp.tapeAmt = u (rng); pp.filterAmt = u (rng);
-                pp.pattern = (int) (u (rng) * 3.0f) % 3; pp.glide = u (rng) < 0.5f; pp.quantise = (int) (u (rng) * 4.0f) % 4;
-                pp.lowKeepHz = u (rng) < 0.5f ? 0.0f : 400.0f * u (rng); pp.tone = -12.0f + 24.0f * u (rng);
-            }
-            if (b % 13 == 0) mv.add ((int) (u (rng) * 500.0f), (int) (u (rng) * 6.0f) % 6, u (rng) < 0.6f);
-        });
-        for (int i = 0; i < out.getNumSamples(); ++i)
-            for (int c = 0; c < 2; ++c)
+                static Blocks b; b.clear(); b.addBlock (fxGlitch, 8, 16);
+                auto p = cleanParams(); p.blocks = &b; p.bars = 1; p.glSeed = seed; p.glLock = true;
+                Engine e;
+                return run (e, p, 2.0, sine (220.0f));
+            };
+            auto a = play (27), b2 = play (27), c = play (28);
+            float same = 0.0f, diff = 0.0f;
+            for (int i = 0; i < a.getNumSamples(); ++i) { same = std::max (same, std::abs (a.getSample (0, i) - b2.getSample (0, i))); diff = std::max (diff, std::abs (a.getSample (0, i) - c.getSample (0, i))); }
+            CHECK (same < 1.0e-6f && diff > 0.05f, "GLITCH locked: the same seed plays the same, another seed plays another");
+        }
+    }
+
+    std::printf ("\nMuted rows and longer patterns\n");
+    {
+        Blocks b; b.addBlock (fxHalf, 8, 8); b.setMuted (fxHalf, true);
+        auto p = cleanParams(); p.blocks = &b; p.bars = 1;
+        Engine e; Seen s;
+        run (e, p, 2.0, sine (220.0f), {}, &s);
+        CHECK (offThrough (s, fxHalf, 0, 3 * bar / 2), "a muted row doesn't play");
+
+        Blocks b2; b2.addBlock (fxRev, 40, 8);   // bar 2, beat 2
+        auto p2 = cleanParams(); p2.blocks = &b2; p2.bars = 2;
+        Engine e2; Seen s2;
+        run (e2, p2, 8.5, sine (220.0f), {}, &s2);
+        CHECK (offThrough (s2, fxRev, 0, bar + beat - kBlock) && onThrough (s2, fxRev, bar + beat + kBlock, bar + 2 * beat - kBlock)
+               && offThrough (s2, fxRev, 2 * bar, 3 * bar + beat - kBlock) && onThrough (s2, fxRev, 3 * bar + beat + kBlock, 3 * bar + 2 * beat - kBlock),
+               "in a 2-bar pattern a block in bar 2 plays in bars 2 and 4, not 1 and 3");
+
+        // a block painted past the LENGTH doesn't play
+        Blocks b3; b3.addBlock (fxRev, 40, 8);
+        auto p3 = cleanParams(); p3.blocks = &b3; p3.bars = 1;
+        Engine e3; Seen s3;
+        run (e3, p3, 4.0, sine (220.0f), {}, &s3);
+        CHECK (offThrough (s3, fxRev, 0, 2 * bar - kBlock), "a block past the pattern's LENGTH stays quiet");
+    }
+
+    std::printf ("\nPads: hold one to play it, it lands on the beat\n");
+    {
+        // hold REVERSE from a bit after beat 1, LANDS ON 1/4: it waits, then starts on beat 2
+        auto p = cleanParams(); p.quantise = 3;   // LANDS ON 1/4
+        const int pressAt = beat / 3, letGo = 3 * beat;
+        Engine e; Seen s;
+        run (e, p, 2.5, sine (220.0f), [&] (int b, EngineParams& q, Transport&) { q.padPressed[fxRev] = b * kBlock >= pressAt && b * kBlock < letGo; }, &s);
+        const bool waited = ((s.waiting[(size_t) blk (beat / 2)] >> fxRev) & 1) != 0;
+        CHECK (waited && offThrough (s, fxRev, pressAt + kBlock, beat - kBlock), "pressed off the beat, it waits for the next beat");
+        CHECK (onThrough (s, fxRev, beat + kBlock, letGo - kBlock) && ((s.pads[(size_t) blk (2 * beat)] >> fxRev) & 1) != 0, "then plays from the beat for as long as you hold it");
+        CHECK (offThrough (s, fxRev, letGo + 2 * kBlock, 4 * beat), "and stops when you let go");
+
+        // a quick tap let go before the beat still plays
+        Engine e2; Seen s2;
+        run (e2, p, 2.0, sine (220.0f), [&] (int b, EngineParams& q, Transport&) { q.padPressed[fxStop] = b * kBlock >= pressAt && b * kBlock < pressAt + 3 * kBlock; }, &s2);
+        CHECK (onThrough (s2, fxStop, beat + kBlock, beat + beat / 4), "a quick tap before the beat still plays when the beat comes");
+
+        // a pad over a block of the same effect: one effect, no double start
+        Blocks b; b.addBlock (fxHalf, 0, 32);
+        auto pb = cleanParams(); pb.blocks = &b; pb.bars = 1; pb.quantise = 0;
+        Engine e3; Seen s3;
+        auto out = run (e3, pb, 2.0, sine (220.0f), [&] (int k, EngineParams& q, Transport&) { q.padPressed[fxHalf] = k * kBlock > beat && k * kBlock < 2 * beat; }, &s3);
+        float peak = 0.0f;
+        CHECK (allFinite (out, peak) && onThrough (s3, fxHalf, kBlock, bar - kBlock), "a pad held over its own block keeps playing smoothly");
+    }
+
+    std::printf ("\nMODES and the eight SOUND knobs keep everything in range\n");
+    {
+        std::mt19937 rng (7);
+        std::uniform_real_distribution<float> u (0.0f, 1.0f);
+        bool ok = true;
+        for (int m = 0; m < kNumModes; ++m)
+            for (int k = 0; k < 40; ++k)
             {
-                const float v = out.getSample (c, i);
-                finite = finite && std::isfinite (v);
-                peak = std::max (peak, std::abs (v));
+                EngineParams q;
+                applyMode (q, m, { u (rng), u (rng), u (rng), u (rng) });
+                applyBigKnobs (q, u (rng), u (rng), u (rng), u (rng), u (rng));
+                ok = ok && q.sizeMs >= 5.0f && q.sizeMs <= 1000.0f && q.speedDepth >= 0.0f && q.speedDepth <= 2.0f
+                     && q.tapeAmt >= 0.0f && q.tapeAmt <= 1.0f && q.crushAmt >= 0.0f && q.crushAmt <= 1.0f && std::isfinite (q.tone);
             }
-        CHECK (finite, "20 seconds of random settings, pads and keys: no broken samples");
+        CHECK (ok, "every mode with any macros and knobs stays in range");
+        EngineParams a, b;
+        applyBigKnobs (b, 0.5f, 0.5f, 0.5f, 0.5f, 0.5f);
+        CHECK (std::abs (a.sizeMs - b.sizeMs) < 1.0e-6f && std::abs (a.speedDepth - b.speedDepth) < 1.0e-6f && std::abs (a.tapeAmt - b.tapeAmt) < 1.0e-6f && a.crushOn == b.crushOn, "knobs in the middle leave your sound as it is");
+
+        for (int m = 0; m < kNumModes; ++m)
+        {
+            Blocks bl; bl.addBlock (fxStop, 8, 8); bl.addBlock (fxGlitch, 20, 6); bl.addBlock (fxShuffle, 28, 4);
+            auto p = cleanParams(); p.blocks = &bl; p.bars = 1;
+            applyMode (p, m, { 0.9f, 0.1f, 0.8f, 0.3f });
+            Engine e;
+            auto out = run (e, p, 2.5, sine (220.0f));
+            float peak = 0.0f;
+            CHECK (allFinite (out, peak) && peak < 4.0f, "%s plays blocks cleanly (peak %.2f)", modeInfo (m).name, peak);
+        }
+    }
+
+    std::printf ("\nCATCH UP\n");
+    {
+        Blocks b; b.addBlock (fxHalf, 0, 8);   // the first beat at half speed
+        auto p = cleanParams(); p.blocks = &b; p.bars = 1; p.halfGlide = 0; p.catchUp = false;
+        Engine e1, e2; Seen s1, s2;
+        run (e1, p, 2.0, sine (220.0f), {}, &s1);
+        p.catchUp = true;
+        run (e2, p, 2.0, sine (220.0f), {}, &s2);
+        const double off = s1.lag[(size_t) blk (2 * beat)], on = s2.lag[(size_t) blk (2 * beat)];
+        CHECK (std::abs (off - beat / 2.0) < 0.05 * beat, "CATCH UP off: half a beat late after a beat at half speed (%.0f samples)", off);
+        CHECK (std::abs (on) < 2.0, "CATCH UP on: back on the beat (%.1f samples late)", on);
+        CHECK (std::abs (s1.lag[(size_t) blk (bar + beat / 2)]) < 2.0, "CATCH UP off still lines up again when the pattern comes round");
+    }
+
+    std::printf ("\nOld sets turn into blocks\n");
+    {
+        using legacy::Values;
+        CHECK (! legacy::isOld ({ { "s_bend", 50.0f } }) && legacy::isOld ({ { "lane_01", 0.75f } }) && legacy::isOld ({ { "chop_01", 1.0f } }),
+               "it can tell an old set from a new one");
+        CHECK (legacy::isLegacyId ("lane_05") && legacy::isLegacyId ("fast_t03") && legacy::isLegacyId ("stop_n") && ! legacy::isLegacyId ("stop_len")
+               && ! legacy::isLegacyId ("rev_tail") && ! legacy::isLegacyId ("stop_start"), "old settings are told apart from 0.6's with similar names");
+
+        // a 1-bar time lane: beat 2 at half speed, beat 4 backwards
+        Values v { { "pattern", 0.0f }, { "glide", 0.0f }, { "speed", 100.0f } };
+        for (int i = 0; i < legacy::kNumPoints; ++i)
+        {
+            const int q = i / 8;
+            v[legacy::laneId (i)] = legacy::speedToLane (q == 1 ? 0.5f : (q == 3 ? -1.0f : 1.0f));
+        }
+        auto c = legacy::convert (v);
+        CHECK (c.blocks.blocksOf (fxHalf).size() == 1 && c.blocks.blocksOf (fxHalf)[0] == std::make_pair (8, 8), "a slow stretch of lane becomes a HALF block");
+        CHECK (c.blocks.blocksOf (fxRev).size() == 1 && c.blocks.blocksOf (fxRev)[0] == std::make_pair (24, 8), "a backwards stretch becomes a REVERSE block");
+
+        // the same lane gliding: it passes through a halt on the way into and out of backwards, which isn't a STOP
+        v["glide"] = 1.0f;
+        auto cg = legacy::convert (v);
+        CHECK (cg.blocks.rowEmpty (fxStop) && ! cg.blocks.rowEmpty (fxRev), "a gliding lane into backwards makes no stray STOP blocks (%s)", cg.blocks.toString().c_str());
+        v["glide"] = 0.0f;
+
+        // a lane that slows to a halt
+        Values w { { "pattern", 0.0f }, { "glide", 1.0f } };
+        for (int i = 0; i < legacy::kNumPoints; ++i)
+            w[legacy::laneId (i)] = legacy::speedToLane (i < 16 ? 1.0f : (i < 24 ? 1.0f - (float) (i - 15) / 9.0f : 0.0f));
+        auto c2 = legacy::convert (w);
+        const auto stops = c2.blocks.blocksOf (fxStop);
+        CHECK (stops.size() == 1 && stops[0].first <= 20 && stops[0].first + stops[0].second >= 31, "slowing to a halt becomes one STOP block (cells %d to %d)",
+               stops.empty() ? -1 : stops[0].first, stops.empty() ? -1 : stops[0].first + stops[0].second);
+
+        // chop steps (AUTO grid, 1 bar: a step is a 1/32)
+        Values ch { { "pattern", 0.0f } };
+        ch[legacy::chopId (4)] = (float) legacy::chopRepeat; ch[legacy::chopId (5)] = (float) legacy::chopRepeat;
+        ch[legacy::chopId (10)] = (float) legacy::chopSkip; ch[legacy::chopId (20)] = (float) legacy::chopGlitch;
+        auto c3 = legacy::convert (ch);
+        CHECK (c3.blocks.isOn (fxRepeat, 4) && c3.blocks.isOn (fxRepeat, 5) && c3.blocks.isOn (fxShuffle, 10) && c3.blocks.isOn (fxGlitch, 20)
+               && c3.blocks.blockCount() == 4, "RPT, SKIP and GLCH steps become REPEAT, SHUFFLE and GLITCH blocks");
+        bool catchOff = false;
+        for (auto& [k, x] : c3.params) if (k == "catch_up") catchOff = x < 0.5f;
+        CHECK (catchOff, "a set from before CATCH UP keeps playing without it");
+
+        // pad rows: SPINBACK on the 2nd 1/8 of bar 1, its row switched off
+        Values pr { { "pattern", 0.0f } };
+        pr[legacy::padRowId (0, 0)] = 2.0f;
+        pr[legacy::padRowOnId (0)] = 0.0f;
+        auto c4 = legacy::convert (pr);
+        CHECK (c4.blocks.isOn (fxSpin, 4) && c4.blocks.blocksOf (fxSpin)[0] == std::make_pair (4, 4) && c4.blocks.isMuted (fxSpin),
+               "a pad row step becomes a block, and a row that was off comes back muted");
+
+        // converted blocks play
+        auto p = cleanParams(); p.blocks = &c.blocks; p.bars = 1;
+        Engine e; Seen s;
+        run (e, p, 2.2, sine (220.0f), {}, &s);
+        CHECK (onThrough (s, fxHalf, beat + kBlock, 2 * beat - kBlock) && onThrough (s, fxRev, 3 * beat + kBlock, 4 * beat - kBlock), "and the converted set plays them in the same places");
+    }
+
+    std::printf ("\nStress: random blocks, settings and pads\n");
+    {
+        std::mt19937 rng (12345);
+        std::uniform_real_distribution<float> u (0.0f, 1.0f);
+        auto ri = [&] (int n) { return (int) (u (rng) * n) % n; };
+        Blocks b;
+        auto p = EngineParams();
+        p.blocks = &b;
+        Engine e;
+        auto out = run (e, p, 20.0, [&] (int i) { return 0.4f * (float) std::sin (i * 0.031) + 0.2f * (u (rng) - 0.5f); },
+            [&] (int k, EngineParams& q, Transport& t)
+            {
+                if (k % 40 == 0)
+                {
+                    b.clear();
+                    for (int n = 0; n < 12; ++n) b.addBlock (ri (kNumFx), ri (128), 1 + ri (16));
+                    q.bars = 1 << ri (5); q.catchUp = u (rng) > 0.3f; q.quantise = ri (4);
+                    q.stopLen = ri (5); q.stopCurve = u (rng); q.stopStart = ri (6); q.spinLen = ri (4); q.spinSpeed = 1.0f + 3.0f * u (rng);
+                    q.halfSpeed = ri (4); q.halfKey = u (rng) > 0.5f; q.revSlice = ri (5); q.revPitch = 24.0f * u (rng) - 12.0f;
+                    q.strAmount = ri (4); q.frzHold = ri (2); q.repSlice = ri (5); q.repRamp = 2.0f * u (rng) - 1.0f; q.shfSlice = ri (3);
+                    q.shfSeed = ri (999); q.scrMove = ri (4); q.scrRate = ri (4); q.glMode = ri (4); q.glChaos = u (rng); q.glRange = 2.0f * u (rng);
+                    q.glLo = 20.0f + 2000.0f * u (rng); q.glHi = 200.0f + 19000.0f * u (rng); q.crBits = 1.0f + 15.0f * u (rng);
+                    q.sizeMs = 5.0f + 300.0f * u (rng); q.regrab = u (rng); q.echoOn = u (rng) > 0.5f; q.crushOn = u (rng) > 0.5f;
+                    q.lowKeepHz = u (rng) > 0.5f ? 40.0f + 300.0f * u (rng) : 0.0f; q.mix = u (rng); q.sweep = u (rng);
+                    applyMode (q, ri (kNumModes), { u (rng), u (rng), u (rng), u (rng) });
+                }
+                for (int f = 0; f < kNumFx; ++f) if (u (rng) < 0.02f) q.padPressed[(size_t) f] = ! q.padPressed[(size_t) f];
+                if (k % 300 == 150) t.ppq += 3.7;   // the song jumps
+            });
+        float peak = 0.0f;
+        CHECK (allFinite (out, peak), "20 seconds of random blocks, settings and pads: no broken samples");
         CHECK (peak < 4.0f, "and no runaway level (peak %.2f)", peak);
     }
-
 
     std::printf ("\nDrag-out hands your DAW the last whole pattern\n");
     {
         const int pattern = 2 * bar;   // the default pattern is 2 bars
         // a short 1 kHz hit on every beat, as long as the song plays (the very first one is lost while GLIS starts up)
-        auto hits = [beat] (int i) { const int k = i % beat; return k < (int) (0.01 * kSr) ? 0.6f * (float) std::sin (2.0 * 3.141592653589793 * 1000.0 * k / kSr) : 0.0f; };
+        auto hits = [] (int i) { const int k = i % beat; return k < (int) (0.01 * kSr) ? 0.6f * (float) std::sin (2.0 * 3.141592653589793 * 1000.0 * k / kSr) : 0.0f; };
         auto follow = [] (int start, Transport& t) { t.ppq = (double) start / kSr * 2.0; };
 
         Engine e; Recorder rec;
@@ -371,7 +576,7 @@ int main()
         CHECK (res.wasOk(), "the WAV is written (%s)", res.getErrorMessage().toRawUTF8());
         juce::WavAudioFormat wav;
         std::unique_ptr<juce::AudioFormatReader> rd (wav.createReaderFor (file.createInputStream().release(), true));
-        CHECK (rd != nullptr && rd->numChannels == 2 && (int) rd->lengthInSamples == pattern && rd->sampleRate == kSr && rd->bitsPerSample == 24,
+        CHECK (rd != nullptr && rd->numChannels == 2 && (int) rd->lengthInSamples == pattern && std::abs (rd->sampleRate - kSr) < 0.5 && rd->bitsPerSample == 24,
                "it reads back as 24-bit stereo, 2 bars long at the session rate");
         if (rd != nullptr)
         {
@@ -386,459 +591,6 @@ int main()
         rd.reset();
         CHECK (writeBounce ({}, dir.getChildFile ("empty.wav")).failed(), "an empty take makes no file");
         dir.deleteRecursively();
-    }
-
-    // ------------------------------------------------------------------ 0.3: staying in time with the song
-    std::printf ("CATCH UP: back in time with the song after a slow-down\n");
-    {
-        // the first beat at half speed, then normal speed: by the time it is back to 1x, GLIS is half a beat late
-        auto p = cleanParams();
-        p.pattern = 1; p.glide = false;
-        for (int i = 0; i < 4; ++i) p.lane[(size_t) i] = speedToLane (0.5f);
-        double lateOff = -1.0, lateOn = -1.0, lateOnBar2 = -1.0;
-        Engine e1, e2;
-        run (e1, p, 3.0, sine (220.0f), [&] (int b, EngineParams&, Transport&, MoveEvents&)
-        {
-            if (b == (2 * beat) / kBlock) lateOff = e1.currentLag();
-        });
-        p.catchUp = true;
-        run (e2, p, 3.0, sine (220.0f), [&] (int b, EngineParams&, Transport&, MoveEvents&)
-        {
-            if (b == (2 * beat) / kBlock) lateOn = e2.currentLag();
-            if (b == (bar + beat / 2) / kBlock) lateOnBar2 = e2.currentLag();
-        });
-        CHECK (std::abs (lateOff - beat / 2.0) < 0.03 * beat, "0.2 behaviour, CATCH UP off: still half a beat late on beat 3 (%.0f samples)", lateOff);
-        CHECK (lateOn >= 0.0 && lateOn < 2.0, "CATCH UP on: right on the beat again by beat 3 (%.1f samples late)", lateOn);
-        CHECK (lateOnBar2 >= 0.0 && lateOnBar2 < 2.0, "and still on the beat in bar 2 (%.1f samples late)", lateOnBar2);
-    }
-
-    std::printf ("CATCH UP: a repeat doesn't push the rest of the pattern late\n");
-    {
-        const int stepLen = beat / 4;   // AUTO, 2 bars: a step is a 1/16
-        auto p = cleanParams();
-        p.chop[6] = chopRepeat;
-        double lateOff = -1.0, lateOn = -1.0, inRepeat = -1.0;
-        Engine e1, e2;
-        run (e1, p, 2.0, sine (300.0f), [&] (int b, EngineParams&, Transport&, MoveEvents&)
-        {
-            if (b * kBlock > 9 * stepLen + 600 && lateOff < 0.0) lateOff = e1.currentLag();
-        });
-        p.catchUp = true;
-        run (e2, p, 2.0, sine (300.0f), [&] (int b, EngineParams&, Transport&, MoveEvents&)
-        {
-            if (b * kBlock > 6 * stepLen + 600 && inRepeat < 0.0) inRepeat = e2.currentLag();
-            if (b * kBlock > 9 * stepLen + 600 && lateOn < 0.0) lateOn = e2.currentLag();
-        });
-        CHECK (std::abs (lateOff - stepLen) < 2.0, "0.2 behaviour: after one RPT step the rest of the pattern is a step late (%.0f samples)", lateOff);
-        CHECK (std::abs (inRepeat - stepLen) < 2.0, "CATCH UP on: the repeat still plays (%.0f samples back)", inRepeat);
-        CHECK (lateOn >= 0.0 && lateOn < 2.0, "CATCH UP on: the next steps are back on time (%.1f samples late)", lateOn);
-    }
-
-    std::printf ("Song bars line up after a time signature change\n");
-    {
-        // three bars of 3/4 earlier in the song, so 4/4 bars now start at 9, 13, 17... quarter notes
-        auto p = cleanParams();
-        p.pattern = 0;   // 1 bar
-        float phaseHostBars = -1.0f, phaseCounted = -1.0f, midHostBars = -1.0f;
-        auto at = [&] (bool tellBars)
-        {
-            return [&, tellBars] (int, EngineParams&, Transport& t, MoveEvents&)
-            {
-                t.ppq += 9.0;
-                t.hasBarStart = tellBars;
-                t.barStartPpq = 9.0 + 4.0 * std::floor ((t.ppq - 9.0) / 4.0);
-            };
-        };
-        Engine e1, e2;
-        int blk = 0;
-        run (e1, p, 2.5, sine (220.0f), [&] (int b, EngineParams& pp, Transport& t, MoveEvents& mv)
-        {
-            at (true) (b, pp, t, mv);
-            if (b == 2) phaseHostBars = e1.phaseNow.load();
-            if (b == (beat * 2) / kBlock + 1) midHostBars = e1.phaseNow.load();
-            blk = b;
-        });
-        run (e2, p, 1.0, sine (220.0f), [&] (int b, EngineParams& pp, Transport& t, MoveEvents& mv)
-        {
-            at (false) (b, pp, t, mv);
-            if (b == 2) phaseCounted = e2.phaseNow.load();
-        });
-        CHECK (phaseHostBars < 0.02f, "with the DAW's bar starts, the pattern starts on the song's bar (%.3f through)", phaseHostBars);
-        CHECK (std::abs (midHostBars - 0.5f) < 0.03f, "and is half way through on beat 3 (%.3f)", midHostBars);
-        CHECK (std::abs (phaseCounted - 0.25f) < 0.02f, "counting bars from the start of the song alone would put it a beat off (%.3f through)", phaseCounted);
-        (void) blk;
-    }
-
-    std::printf ("GRID: chop steps as 1/4, 1/8 and 1/16 notes\n");
-    {
-        CHECK (gridStepCount (0, 8.0) == 32 && gridStepCount (0, 3.0) == 32, "AUTO keeps 32 steps across any pattern");
-        CHECK (gridStepCount (1, 4.0) == 4 && gridStepCount (2, 4.0) == 8 && gridStepCount (3, 4.0) == 16, "a 4/4 bar has 4 quarters, 8 eighths, 16 sixteenths");
-        CHECK (gridStepCount (2, 3.0) == 6 && gridStepCount (3, 3.0) == 12, "a 6/8 bar has 6 eighths, 12 sixteenths");
-        CHECK (gridStepCount (3, 3.5) == 14 && gridStepCount (1, 3.5) == 4, "a 7/8 bar: 14 sixteenths, and quarters round up to 4");
-        CHECK (gridStepCount (3, 16.0) == 64, "4 bars of 1/16 is 64 steps, so the 32 steps play twice");
-
-        // 6/8, 1 bar, 1/8 grid: step 2 is exactly the second eighth note
-        const int eighth = beat / 2;
-        auto p = cleanParams();
-        p.pattern = 0; p.grid = 2;
-        p.chop[1] = chopGate;
-        Engine e;
-        int steps = 0;
-        auto out = run (e, p, 2.0, sine (300.0f), [&] (int, EngineParams&, Transport& t, MoveEvents&)
-        {
-            t.numerator = 6; t.denominator = 8;
-            steps = e.stepCount.load();
-        });
-        const int L = Engine::kLatency;
-        const float gated = rms (out, L + eighth + eighth / 4, L + 2 * eighth - eighth / 8);
-        const float before = rms (out, L + eighth / 4, L + eighth - eighth / 8);
-        const float after = rms (out, L + 2 * eighth + eighth / 4, L + 3 * eighth);
-        CHECK (steps == 6, "6/8 at 1/8: 6 steps in the bar (%d)", steps);
-        CHECK (gated < 0.02f * before && after > 0.5f * before, "GATE on step 2 cuts exactly the second eighth note (%.4f, around it %.3f and %.3f)", gated, before, after);
-        // and the bar after: 6/8 bars are 3 quarter notes, so step 2 comes back 3 quarters later
-        const int barLen = 6 * eighth;
-        const float gated2 = rms (out, L + barLen + eighth + eighth / 4, L + barLen + 2 * eighth - eighth / 8);
-        CHECK (gated2 < 0.02f * before, "and again in the next 6/8 bar (%.4f)", gated2);
-
-        // 4 bars at 1/16: step 1 plays at bar 1 and again at bar 3
-        auto p4 = cleanParams();
-        p4.pattern = 2; p4.grid = 3;
-        p4.chop[0] = chopGate;
-        Engine e4;
-        auto out4 = run (e4, p4, 5.0, sine (300.0f));
-        const int six = beat / 4;
-        const float g1 = rms (out4, L + six / 4, L + six - six / 8);
-        const float g3 = rms (out4, L + 2 * bar + six / 4, L + 2 * bar + six - six / 8);
-        const float open = rms (out4, L + 2 * bar + 2 * six, L + 2 * bar + 3 * six);
-        CHECK (g1 < 0.02f * open && g3 < 0.02f * open, "4 bars at 1/16: step 1 cuts bar 1 and bar 3 (%.4f, %.4f against %.3f)", g1, g3, open);
-    }
-
-    std::printf ("MOVES: a quick tap still plays\n");
-    {
-        auto p = cleanParams();
-        p.quantise = 3;   // 1/4
-        Engine e;
-        float speedAfterLine = 0.0f;
-        bool everOn = false;
-        run (e, p, 2.0, sine (300.0f), [&] (int b, EngineParams&, Transport&, MoveEvents& mv)
-        {
-            const int at = b * kBlock;
-            if (b == (beat / 3) / kBlock) mv.add (0, 4, true);          // REVERSE pressed a third of the way into beat 1
-            if (b == (beat / 3) / kBlock + 2) mv.add (0, 4, false);     // and let go 20 ms later, before beat 2
-            if (at > beat + 2000 && at < beat + 3000) speedAfterLine = e.speedNow.load();
-            if ((e.movesActive.load() >> 4) & 1) everOn = true;
-        });
-        CHECK (everOn && speedAfterLine < -0.9f, "a tap let go before the QUANTISE line plays on the line (%.2fx just after beat 2)", speedAfterLine);
-
-        // on 1/16, pressed and let go inside one block
-        auto p2 = cleanParams();
-        p2.quantise = 1;
-        Engine e2;
-        int activeBlocks = 0;
-        run (e2, p2, 2.0, sine (300.0f), [&] (int b, EngineParams&, Transport&, MoveEvents& mv)
-        {
-            if (b == 40) { mv.add (0, 4, true); mv.add (200, 4, false); }
-            if ((e2.movesActive.load() >> 4) & 1) ++activeBlocks;
-        });
-        const int expect = (beat / 4) / kBlock;
-        CHECK (activeBlocks >= expect - 1 && activeBlocks <= expect + 2, "a tap inside one block plays a whole 1/16 (%d blocks, a 1/16 is about %d)", activeBlocks, expect);
-    }
-
-    std::printf ("NODES (0.4)\n");
-    {
-        // a set from before 0.4 turned into nodes plays exactly the same, on GLIDE and on STEP
-        std::mt19937 rng (7);
-        std::uniform_real_distribution<float> h (0.0f, 1.0f);
-        float worstGlide = 0.0f, worstStep = 0.0f;
-        int most = 0;
-        for (int trial = 0; trial < 50; ++trial)
-        {
-            std::array<float, kNumPoints> pts {};
-            for (auto& x : pts) x = (trial % 3 == 0) ? std::round (h (rng) * 4.0f) / 4.0f : h (rng);
-            for (bool glide : { true, false })
-            {
-                const auto L = nodesFromPoints (pts, glide, 0.0f);
-                most = std::max (most, L.n);
-                for (int k = 0; k < 2000; ++k)
-                {
-                    const double ph = (k + 0.37) / 2000.0;
-                    const float d = std::abs (nodeSpeedAt (L, glide, ph) - laneSpeedAt (pts, glide, ph));
-                    (glide ? worstGlide : worstStep) = std::max (glide ? worstGlide : worstStep, d);
-                }
-            }
-        }
-        CHECK (worstGlide < 1.0e-4f && worstStep < 1.0e-6f, "old 32-point lanes become nodes that play exactly the same (glide %.6f, step %.7f)", worstGlide, worstStep);
-        CHECK (most <= kNumPoints, "never more nodes than points (%d)", most);
-
-        // a flat lane is one node
-        std::array<float, kNumPoints> flatPts {}; flatPts.fill (kLaneNormal);
-        CHECK (nodesFromPoints (flatPts, true, 0.0f).n == 1, "a flat lane is a single node");
-
-        // two nodes: 1x at the start, STOP half way. The second runs back into the first across the loop.
-        LaneNodes L;
-        L.add (0.0f, speedToLane (1.0f)); L.add (0.5f, speedToLane (0.0f));
-        CHECK (std::abs (nodeSpeedAt (L, true, 0.25) - 0.5f) < 1.0e-4f && std::abs (nodeSpeedAt (L, true, 0.75) - 0.5f) < 1.0e-4f,
-               "a straight line slides evenly, and the last node slides back into the first (%.3f, %.3f)", nodeSpeedAt (L, true, 0.25), nodeSpeedAt (L, true, 0.75));
-        CHECK (std::abs (nodeSpeedAt (L, false, 0.25) - 1.0f) < 1.0e-6f && std::abs (nodeSpeedAt (L, false, 0.75)) < 1.0e-6f, "on STEP each node holds until the next");
-        L.b[0] = 1.0f;
-        const float bentUp = nodeSpeedAt (L, true, 0.25);
-        L.b[0] = -1.0f;
-        const float bentDown = nodeSpeedAt (L, true, 0.25);
-        CHECK (bentUp > 0.9f && bentDown < 0.1f, "BEND bends the slide: gentle start one way (%.3f), fast start the other (%.3f)", bentUp, bentDown);
-
-        // a single node anywhere plays its speed the whole way round
-        LaneNodes one; one.add (0.6f, speedToLane (-1.0f));
-        CHECK (std::abs (nodeSpeedAt (one, true, 0.1) + 1.0f) < 1.0e-6f && std::abs (nodeSpeedAt (one, false, 0.9) + 1.0f) < 1.0e-6f, "one node plays its speed all the way round");
-
-        // FLIP plays the lane back to front
-        float worstFlip = 0.0f;
-        for (int trial = 0; trial < 30; ++trial)
-        {
-            LaneNodes r;
-            const int n = 2 + (int) (rng() % 10u);
-            for (int i = 0; i < n; ++i) r.add (h (rng), h (rng), h (rng) * 2.0f - 1.0f);
-            r.tidy();
-            for (bool glide : { true, false })
-            {
-                const auto f = flipNodes (r, glide);
-                for (int k = 1; k < 500; ++k)
-                {
-                    const double ph = (k + 0.5) / 501.0;
-                    bool nearNode = false;
-                    for (int i = 0; i < r.n; ++i) nearNode |= std::abs (ph - (double) r.t[(size_t) i]) < 2.0e-3;
-                    if (! glide && nearNode) continue;   // a step lands on the other side of the line
-                    worstFlip = std::max (worstFlip, std::abs (nodeSpeedAt (f, glide, 1.0 - ph) - nodeSpeedAt (r, glide, ph)));
-                }
-            }
-        }
-        CHECK (worstFlip < 2.0e-3f, "FLIP plays the lane back to front, bends and all (off by %.5f at most)", worstFlip);
-
-        // every shape becomes a handful of nodes that stays close to the curve
-        float worstShape = 0.0f; int shapeNodes = 0;
-        for (const auto& sh : shapes())
-        {
-            const auto speeds = sh.make();
-            const auto S = nodesFromSpeeds (speeds, true, 0.03f);
-            shapeNodes = std::max (shapeNodes, S.n);
-            for (int i = 0; i < kNumPoints; ++i)
-                worstShape = std::max (worstShape, std::abs (nodeSpeedAt (S, true, (double) i / kNumPoints) - std::clamp (speeds[(size_t) i], -1.0f, 2.0f)));
-        }
-        CHECK (worstShape < 0.031f, "the SHAPES turn into nodes that keep their curve (off by %.3f at most, %d nodes at most)", worstShape, shapeNodes);
-
-        // tidy keeps nodes in order and never two on one spot
-        LaneNodes messy;
-        messy.add (0.7f, 0.5f); messy.add (0.2f, 0.9f); messy.add (0.2f, 0.1f); messy.add (1.3f, 0.4f); messy.add (std::nanf (""), 2.0f);
-        messy.tidy();
-        bool ordered = true;
-        for (int i = 1; i < messy.n; ++i) ordered &= messy.t[(size_t) i] > messy.t[(size_t) i - 1];
-        CHECK (ordered && messy.n == 4, "nodes are kept in order inside the pattern, none doubled up (%d)", messy.n);
-
-        // the engine plays the nodes
-        auto p = cleanParams();
-        p.nodes.clear(); p.nodes.add (0.0f, speedToLane (0.5f));
-        Engine e;
-        float heard = 0.0f;
-        run (e, p, 1.0, sine (300.0f), [&] (int b, EngineParams&, Transport&, MoveEvents&) { if (b == 40) heard = e.speedNow.load(); });
-        CHECK (std::abs (heard - 0.5f) < 0.02f, "a lane with one ½ node plays at half speed (%.3fx)", heard);
-    }
-
-    std::printf ("MODES\n");
-    {
-        EngineParams a = cleanParams(), b = cleanParams();
-        applyMode (b, 0, { 0.9f, 0.1f, 0.3f, 0.7f });
-        CHECK (std::memcmp (&a.speedDepth, &b.speedDepth, sizeof (float)) == 0 && a.sizeMs == b.sizeMs && a.tapeOn == b.tapeOn && a.jetAmt == b.jetAmt
-               && a.tone == b.tone && a.pitchSt == b.pitchSt && a.crushOn == b.crushOn, "OFF leaves your settings exactly as they are");
-
-        auto lanes = cleanParams();
-        lanes.lane = {};
-        for (int i = 0; i < kNumPoints; ++i) lanes.lane[(size_t) i] = speedToLane (i < 8 ? 1.0f : (i < 16 ? 0.5f : (i < 24 ? -1.0f : 1.5f)));
-        lanes.chop[3] = chopRepeat; lanes.chop[12] = chopGlitch; lanes.chop[20] = chopSkip;
-        Engine eo;
-        auto offOut = run (eo, lanes, 3.0, sine (220.0f));
-        bool allSafe = true;
-        float worst = 0.0f;
-        int bad = -1;
-        for (int m = 1; m < kNumModes; ++m)
-            for (float mac : { 0.0f, 0.5f, 1.0f })
-            {
-                auto p = lanes;
-                applyMode (p, m, { mac, mac, mac, mac });
-                Engine e;
-                auto out = run (e, p, 3.0, sine (220.0f));
-                float peak = 0.0f;
-                bool finite = true;
-                for (int c = 0; c < 2; ++c)
-                    for (int i = 0; i < out.getNumSamples(); ++i)
-                    {
-                        const float x = out.getSample (c, i);
-                        if (! std::isfinite (x)) finite = false;
-                        peak = std::max (peak, std::abs (x));
-                    }
-                if (! finite || peak > 2.0f) { allSafe = false; bad = m; }
-                worst = std::max (worst, peak);
-            }
-        CHECK (allSafe, "all 7 modes, macros at 0, middle and full, over a lane with chops: no blow-ups (loudest %.2f, bad mode %d)", worst, bad);
-
-        auto jp = lanes;
-        applyMode (jp, 6, { 0.8f, 0.8f, 0.5f, 0.5f });
-        Engine ej;
-        auto jet = run (ej, jp, 3.0, sine (220.0f));
-        double diff = 0.0;
-        for (int i = beat; i < 5 * beat; ++i) diff += std::pow (jet.getSample (0, i) - offOut.getSample (0, i), 2.0);
-        const float d = (float) std::sqrt (diff / (4 * beat));
-        CHECK (d > 0.02f, "JET changes the sound (rms difference %.3f)", d);
-
-        auto gp = cleanParams();
-        applyMode (gp, 7, { 1.0f, 0.5f, 0.5f, 0.5f });
-        CHECK (gp.keepKey && std::abs (gp.pitchSt - 12.0f) < 0.01f, "GHOST's SHIFT all the way up is an octave, in key (%.0f st)", gp.pitchSt);
-    }
-
-    std::printf ("SHAPES\n");
-    {
-        const auto& list = shapes();
-        std::set<std::string> names;
-        bool inRange = true, playable = true;
-        for (const auto& sh : list)
-        {
-            names.insert (sh.name);
-            const auto sp = sh.make();
-            for (float v : sp) if (! std::isfinite (v) || v < -2.0f || v > 2.0f) inRange = false;
-            auto p = cleanParams();
-            for (int i = 0; i < kNumPoints; ++i) p.lane[(size_t) i] = speedToLane (sp[(size_t) i]);
-            Engine e;
-            auto out = run (e, p, 1.2, sine (220.0f));
-            for (int i = 0; i < out.getNumSamples(); ++i) if (! std::isfinite (out.getSample (0, i)) || std::abs (out.getSample (0, i)) > 2.0f) playable = false;
-        }
-        CHECK (list.size() == 24 && names.size() == list.size(), "24 shapes, each with its own name (%d, %d names)", (int) list.size(), (int) names.size());
-        CHECK (inRange, "every shape stays between reverse 2x and forward 2x");
-        CHECK (playable, "every shape plays cleanly");
-    }
-
-    std::printf ("0.5: lanes, LENGTH, pad rows, HOLD, glitch, 64 steps\n");
-    {
-        // each effect lane all the way up, over the whole pattern
-        auto fullLane = [] (int k)
-        {
-            auto p = cleanParams();
-            p.fx[(size_t) k].add (0.0f, 1.0f);
-            p.fx[(size_t) k].add (1.0f, 1.0f);
-            return p;
-        };
-        const float want[] = { 2.0f, 0.25f, 0.0f, -1.0f };
-        const char* names[] = { "FAST", "SLOW", "STOP", "REVERSE" };
-        for (int k = 0; k < 4; ++k)
-        {
-            const auto p = fullLane (k);
-            CHECK (std::abs (laneSpeedAt (p, 0.3) - want[k]) < 1.0e-4f, "%s all the way up plays at %.2fx (%.2fx)", names[k], want[k], laneSpeedAt (p, 0.3));
-        }
-        {
-            auto p = cleanParams();
-            CHECK (std::abs (laneSpeedAt (p, 0.3) - 1.0f) < 1.0e-6f, "with no FAST, SLOW, STOP or REVERSE nodes the speed is the ALL lane's (%.3fx)", laneSpeedAt (p, 0.3));
-            p.fx[1].add (0.0f, 1.0f); p.fx[1].add (1.0f, 1.0f);
-            p.nodes.add (0.0f, speedToLane (0.5f)); p.nodes.add (1.0f, speedToLane (0.5f));
-            CHECK (std::abs (laneSpeedAt (p, 0.5) - 0.125f) < 1.0e-4f, "the lanes play on top of each other: ALL at 0.5x with SLOW all the way is 0.125x (%.3fx)", laneSpeedAt (p, 0.5));
-        }
-        {
-            // STOP on the second half of the pattern: where you are 1.5 bars in depends on the LENGTH
-            auto p = cleanParams();
-            p.fx[2].add (0.0f, 0.0f); p.fx[2].add (0.49f, 0.0f); p.fx[2].add (0.5f, 1.0f); p.fx[2].add (1.0f, 1.0f);
-            float sp[5] {};
-            const int lens[] = { 1, 2, 4, 8, 16 };
-            for (int i = 0; i < 5; ++i)
-            {
-                auto q = p; q.bars = lens[i];
-                Engine e;
-                run (e, q, 3.2, sine (300.0f), [&] (int b, EngineParams&, Transport&, MoveEvents&) { if (b * kBlock >= (int) (kSr * 3.05) && sp[i] == 0.0f) sp[i] = 1.0f + e.speedNow.load(); });
-                sp[i] -= 1.0f;
-            }
-            CHECK (std::abs (sp[0]) < 0.05f && std::abs (sp[1]) < 0.05f && std::abs (sp[3] - 1.0f) < 0.05f && std::abs (sp[4] - 1.0f) < 0.05f,
-                   "LENGTH 8 and 16 stretch the pattern: 1.5 bars in, 1 and 2 bars are in the STOP half, 8 and 16 aren't (%.2f %.2f %.2f %.2f %.2f)",
-                   sp[0], sp[1], sp[2], sp[3], sp[4]);
-        }
-        {
-            // a pad row: REVERSE on the 4th eighth note (beat 2.5, 0.75 s at 120 bpm)
-            auto p = cleanParams();
-            p.quantise = 0;
-            p.padRows[4][0] = (uint16_t) (1u << 3);
-            p.padRowOn[4] = true;
-            Engine e;
-            int before = -1, during = -1;
-            run (e, p, 1.2, sine (300.0f), [&] (int b, EngineParams&, Transport&, MoveEvents&)
-            {
-                const double t = (double) b * kBlock / kSr;
-                if (before < 0 && t >= 0.5) before = e.movesActive.load() & 16;
-                if (during < 0 && t >= 0.8) during = e.movesActive.load() & 16;
-            });
-            CHECK (before == 0 && during != 0, "a step in the REVERSE row plays REVERSE on its eighth note");
-            p.padRowOn[4] = false;
-            Engine e2;
-            int off = -1;
-            run (e2, p, 1.2, sine (300.0f), [&] (int b, EngineParams&, Transport&, MoveEvents&) { if (off < 0 && (double) b * kBlock / kSr >= 0.8) off = e2.movesActive.load() & 16; });
-            CHECK (off == 0, "switching the row off leaves it silent");
-        }
-        {
-            // HOLD 1 BEAT: a quick tap on REVERSE plays a whole beat (0.5 s)
-            auto p = cleanParams();
-            p.quantise = 0;
-            p.hold[4] = 4;
-            Engine e;
-            int mid = -1, late = -1;
-            run (e, p, 1.5, sine (300.0f), [&] (int b, EngineParams&, Transport&, MoveEvents& mv)
-            {
-                if (b == 20) { mv.add (0, 4, true); mv.add (100, 4, false); }
-                const double t = (double) (b - 20) * kBlock / kSr;
-                if (mid < 0 && t >= 0.4) mid = e.movesActive.load() & 16;
-                if (late < 0 && t >= 0.65) late = e.movesActive.load() & 16;
-            });
-            CHECK (mid != 0 && late == 0, "HOLD 1 BEAT: one quick tap plays a beat, then lets go");
-        }
-        {
-            // the new glitch: the same seed with LOCK plays the same glitch, another seed doesn't, every mode stays sound
-            auto glitch = [] (int mode, int seed, bool lock, float* peak = nullptr)
-            {
-                auto p = cleanParams();
-                p.quantise = 0; p.glMode = mode; p.glSeed = seed; p.glLock = lock;
-                Engine e;
-                auto out = run (e, p, 2.0, sine (220.0f), [&] (int b, EngineParams&, Transport&, MoveEvents& mv)
-                {
-                    if (b == 20) mv.add (0, 5, true);
-                    if (b == 150) mv.add (0, 5, false);
-                });
-                if (peak != nullptr) *peak = out.getMagnitude (0, out.getNumSamples());
-                return out;
-            };
-            auto diffOf = [] (const juce::AudioBuffer<float>& a, const juce::AudioBuffer<float>& b)
-            {
-                float d = 0.0f;
-                for (int c = 0; c < 2; ++c) for (int i = 0; i < a.getNumSamples(); ++i) d = std::max (d, std::abs (a.getSample (c, i) - b.getSample (c, i)));
-                return d;
-            };
-            const auto a = glitch (1, 27, true), b = glitch (1, 27, true), c = glitch (1, 28, true);
-            CHECK (diffOf (a, b) == 0.0f && diffOf (a, c) > 0.01f, "LOCK: seed 27 plays the same glitch twice, seed 28 plays another (%.3f)", diffOf (a, c));
-            bool sound = true;
-            for (int m = 0; m < 4; ++m)
-            {
-                float pk = 0.0f;
-                const auto o = glitch (m, 27, false, &pk);
-                for (int i = 0; i < o.getNumSamples(); ++i) if (! std::isfinite (o.getSample (0, i)) || ! std::isfinite (o.getSample (1, i))) sound = false;
-                if (pk > 2.0f || pk < 0.01f) sound = false;
-            }
-            CHECK (sound, "CLASSIC, JUMP, SWEEP UP and SWEEP DOWN all play cleanly");
-            const auto l = glitch (1, 27, true);
-            float side = 0.0f;
-            for (int i = 0; i < l.getNumSamples(); ++i) side = std::max (side, std::abs (l.getSample (0, i) - l.getSample (1, i)));
-            CHECK (side > 0.01f, "SPREAD throws slices left and right (%.3f)", side);
-        }
-        {
-            // 64 steps: on 4 bars at 1/16, a GATE on step 41 cuts 5.0 to 5.125 s
-            auto p = cleanParams();
-            p.bars = 4; p.grid = 3; p.chopLen = 64;
-            p.chop[40] = chopGate;
-            Engine e;
-            auto out = run (e, p, 5.5, sine (300.0f));
-            const float gated = rms (out, (int) (kSr * 5.02), (int) (kSr * 5.1)), open = rms (out, (int) (kSr * 1.02), (int) (kSr * 1.1));
-            CHECK (gated < 0.05f * open && open > 0.1f, "with 64 steps, step 41 plays where it sits (%.4f against %.3f)", gated, open);
-        }
     }
 
     std::printf ("\n%d checks, %d failed\n", checks, failures);

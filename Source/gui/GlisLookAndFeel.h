@@ -4,8 +4,8 @@
 
 namespace glis::ui
 {
-/** The Tape Teal look: near-black panels, teal for the time lane and anything that is on, coral for the moves
-    and the "something is happening" accents. In code the coral is still called blue (the family's second colour). */
+/** The Tape Teal look: near-black panels, teal for anything that is on, coral for MODES and the
+    "something is happening" accents. Each effect has its own colour (fxColour). In code the coral is still called blue (the family's second colour). */
 namespace col
 {
     const juce::Colour bg     { 11, 11, 14 };
@@ -26,16 +26,13 @@ namespace col
     const juce::Colour blueHi { 255, 170, 120 };
     const juce::Colour onInk  { 6, 22, 26 };       // text on a teal or coral fill
 
-    // ---- one colour for each effect (0.4), shared by the lane, the chop steps, the legend and the pads
-    const juce::Colour fxFast  { 255, 193, 69 };    // faster than normal: amber
-    const juce::Colour fxSlow  { 79, 157, 255 };    // slower: blue
-    const juce::Colour fxStop  { 255, 77, 106 };    // stopped: red
-    const juce::Colour fxRev   { 165, 123, 255 };   // reverse: violet
-    const juce::Colour fxRpt   { 155, 227, 90 };    // RPT: lime
-    const juce::Colour fxGate  { 169, 182, 196 };   // GATE: slate
-    const juce::Colour fxSkip  { 255, 127, 58 };    // SKIP: orange
-    const juce::Colour fxGlch  { 255, 92, 214 };    // GLCH: pink
-    const juce::Colour fxSpin  { 214, 124, 255 };   // SPINBACK: orchid, in the reverse family
+    // the SOUND knobs' colours
+    const juce::Colour amber  { 255, 193, 69 };
+    const juce::Colour red    { 255, 77, 106 };
+    const juce::Colour violet { 165, 123, 255 };
+    const juce::Colour sky    { 79, 157, 255 };
+    const juce::Colour pink   { 255, 92, 214 };
+    const juce::Colour mint   { 120, 232, 190 };
 
     /** The teal gradient, left to right. */
     juce::ColourGradient orange (juce::Rectangle<float> r, float alpha = 1.0f);
@@ -80,29 +77,25 @@ inline void makeBlue (juce::Component& c) { c.getProperties().set ("blue", true)
 inline void setArc (juce::Component& c, juce::Colour a) { c.getProperties().set ("arc", (juce::int64) a.getARGB()); }
 inline bool isBlue (const juce::Component& c) { return (bool) c.getProperties().getWithDefault ("blue", false); }
 
-/** What a speed does, for colour: 0 normal, 1 slower, 2 stopped, 3 reverse, 4 faster. */
-inline int speedZone (float s) noexcept
+/** Each effect's colour (0.6), shared by its SEQUENCER row, its pad and its settings card. */
+inline juce::Colour fxColour (int e)
 {
-    if (s < -0.04f) return 3;
-    if (std::abs (s) <= 0.04f) return 2;
-    if (s < 0.96f) return 1;
-    if (s > 1.04f) return 4;
-    return 0;
+    static const juce::Colour c[] = {
+        { 255, 77, 106 },    // STOP: red
+        { 214, 124, 255 },   // SPINBACK: orchid
+        { 79, 157, 255 },    // HALF: blue
+        { 128, 112, 255 },   // REVERSE: violet
+        { 40, 200, 235 },    // STRETCH: cyan
+        { 170, 228, 255 },   // FREEZE: ice
+        { 155, 227, 90 },    // REPEAT: lime
+        { 255, 127, 58 },    // SHUFFLE: orange
+        { 255, 193, 69 },    // SCRATCH: amber
+        { 255, 92, 214 },    // GLITCH: pink
+        { 120, 232, 190 } }; // CRUSH: mint
+    return c[juce::jlimit (0, 10, e)];
 }
-inline juce::Colour zoneColour (int zone)
-{
-    switch (zone) { case 1: return col::fxSlow; case 2: return col::fxStop; case 3: return col::fxRev; case 4: return col::fxFast; default: return col::acc; }
-}
-/** A chop step's colour (RPT, GATE, SKIP, GLCH). */
-inline juce::Colour chopColour (int kind)
-{
-    switch (kind) { case 1: return col::fxRpt; case 2: return col::fxGate; case 3: return col::fxSkip; case 4: return col::fxGlch; default: return col::track; }
-}
-/** A move pad's colour: the colour of what it does on the lane. */
-inline juce::Colour moveColour (int move)
-{
-    switch (move) { case 0: return col::fxSpin; case 1: return col::fxStop; case 2: return col::fxSlow; case 3: return col::fxRpt; case 4: return col::fxRev; default: return col::fxGlch; }
-}
+/** Gives a toggle chip its own fill colour when it's on (the settings cards). */
+inline void setFill (juce::Component& c, juce::Colour f) { c.getProperties().set ("fill", (juce::int64) f.getARGB()); }
 
 /** Draws text whose top sits at y. align: -1 left of x, 0 centred on x, 1 right of x. Returns the right edge. */
 float text (juce::Graphics& g, float x, float y, const juce::String& t, juce::Colour c, float size, W w, int align = -1, float tracking = 0.0f);

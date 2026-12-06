@@ -7,9 +7,9 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include "../ParamDefs.h"
+#include "OldIds.h"
 
-namespace glis
+namespace glis::legacy
 {
 struct LaneNodes
 {
@@ -210,4 +210,4 @@ inline LaneNodes flipNodes (const LaneNodes& L, bool glide) noexcept
     out.tidy();
     return out;
 }
-} // namespace glis
+} // namespace glis::legacy

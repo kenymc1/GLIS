@@ -1,14 +1,14 @@
 # Installing GLIS
 
-GLIS is a time-bend effect by McEastlandAudio. Draw how fast your track plays, drop chops on the steps, and hold a move for a spinback, a brake or a stutter, all in time with your song. It's an audio effect. It works in Ableton Live and most other music apps (VST3), in Logic and GarageBand on Mac (Audio Unit), and as its own app.
+GLIS is a time-bend effect by McEastlandAudio. Paint tape stops, spinbacks, repeats and glitches onto a pattern, or hold a pad to play one live, all in time with your song. It's an audio effect. It works in Ableton Live and most other music apps (VST3), in Logic and GarageBand on Mac (Audio Unit), and as its own app.
 
 This copy of GLIS isn't signed by Apple or Microsoft yet, so your computer will warn you once before it installs. The steps below get you past that.
 
 ## Mac (macOS 11 or later, Apple Silicon or Intel)
 
-1. Double-click **GLIS-0.5.0-mac.pkg**. If you got a .zip, double-click it first to get the .pkg.
+1. Double-click **GLIS-0.6.0-mac.pkg**. If you got a .zip, double-click it first to get the .pkg.
 2. macOS says it can't check the file for malware. That's because it isn't signed yet. Click **Done** (or **OK**).
-3. Open **System Settings > Privacy & Security**. Scroll down to the message about GLIS-0.5.0-mac.pkg and click **Open Anyway**. Enter your Mac password, then click **Open Anyway** again.
+3. Open **System Settings > Privacy & Security**. Scroll down to the message about GLIS-0.6.0-mac.pkg and click **Open Anyway**. Enter your Mac password, then click **Open Anyway** again.
    - On macOS 14 (Sonoma) or older, you can instead right-click the .pkg, choose **Open**, then click **Open**.
 4. Follow the installer. It installs:
    - **VST3:** for Ableton Live and most music apps
@@ -19,7 +19,7 @@ The first time you open the GLIS app, macOS asks to use the microphone. Say **OK
 
 ## Windows (10 or 11, 64-bit)
 
-1. Double-click **GLIS-0.5.0-windows.exe**. If you got a .zip, right-click it, choose **Extract All**, then open the .exe inside.
+1. Double-click **GLIS-0.6.0-windows.exe**. If you got a .zip, right-click it, choose **Extract All**, then open the .exe inside.
    - Your web browser may warn about the download first. Choose **Keep** (in Edge, click **...** then **Keep**, then **Show more > Keep anyway**).
 2. Windows shows **"Windows protected your PC"**. Click **More info**, then **Run anyway**.
 3. Click **Yes** when Windows asks for permission, then follow the installer. The plugin goes to `C:\Program Files\Common Files\VST3`, the folder every music app checks.
@@ -34,44 +34,36 @@ In Logic or GarageBand, GLIS is under **Audio FX > Audio Units > McEastlandAudio
 
 ## Your first bend in Ableton
 
-1. Put GLIS on a drum loop, a group or your master, and press play. A new GLIS opens in SIMPLE; click **FULL** for every control.
-2. Open a preset like **Tape Stop Bar** or **Scratch Hands**. The teal line in the TIME LANE is the speed: drag it down to slow, stop or reverse, up for double speed. **LENGTH** at the top makes the lane 1, 2, 4, 8 or 16 bars.
-3. Click the grey boxes under the lane to drop chops: **RPT** repeats, **GATE** cuts, **SKIP** jumps ahead, **GLCH** stutters.
-4. Hold a pad in PERFORM, like **SPINBACK**. It starts on the beat so it lands in time. The box on each pad sets how long a tap plays.
-5. Roll the dice on **GLITCH** for a new glitch, or press its **•••** to shape it.
-6. In FULL, the buttons left of the lane pick what you draw: **FAST**, **SLOW**, **STOP** and **REV** each get their own line, and **PADS** lets you place the moves on the timeline.
-7. Pick a MODE under the lane, like **DUSTY** or **JET**, and turn its four macro knobs. **OFF** goes back to your own settings.
+1. Put GLIS on a drum loop, a group or your master, and press play.
+2. Open a preset like **Tape Stop End** or **Shuffle Beat**. The coloured blocks in the SEQUENCER are where each effect plays, every time the pattern comes round. **LENGTH** at the top makes the pattern 1, 2, 4, 8 or 16 bars.
+3. Click or drag on a row to paint a block. Right-click to erase, and drag a block's edge to make it longer. **GRID** sets what it snaps to. Click a row's colour bar to mute that row.
+4. Hold a pad, like **SPINBACK**. It starts on the beat (**LANDS ON**) so it lands in time. **LATCH** makes a tap hold until you tap again.
+5. Press a pad's **•••** to open its settings. They shape the pad and every block of that effect. Roll the dice on **GLITCH** or **SHUFFLE** for a new one, and press **LOCK** to keep it.
+6. Pick a MODE, like **DUSTY** or **JET**, and turn its four macro knobs. **OFF** goes back to your own settings.
+7. Turn the eight SOUND knobs. **MIX** brings your dry track back in.
 
-## Play the pads from your keyboard in Live
+## Record the pads into Live
 
-GLIS is an audio effect, so in Live it only hears MIDI that a MIDI track sends to it:
-
-1. Make a new MIDI track (**Create > Insert MIDI Track**). Leave it empty.
-2. In that track's **MIDI From**, pick your keyboard (or **All Ins**).
-3. In its **MIDI To**, pick the audio track GLIS is on. In the box under it, pick **GLIS**. (Can't see the In/Out boxes? Click the small **I/O** button at the right of the tracks.)
-4. Arm the MIDI track (the record button), or set its **Monitor** to **In**.
-5. Play **C, C#, D, D#, E and F** in any octave: SPINBACK, BRAKE, HALF, REPEAT, REVERSE and GLITCH. The light next to PERFORM flashes and shows each note GLIS hears.
-
-In Live's piano roll, the pads sit at **C2 to F2** (notes 48 to 53, where middle C is C3), and the same six notes answer in every other octave too, so C1 to F1 and C3 to F3 work as well. Draw notes on that MIDI track to play the moves from a clip. A tap shorter than the QUANTISE step still plays one full step.
+Each pad is a control Live can record. Turn on **Automation Arm** in Live's Arrangement (you don't need to arm the track), press record, and play the pads on the screen or from a controller. The presses land as automation you can edit later.
 
 ## Stay in time
 
-- **CATCH UP** (under the lane, on in new GLIS windows and the factory presets): after a slow-down, a stop or a chop, your track drops back in time with the song on the next 1/16. Turn it off for the 0.2 feel, where a bend runs late until the pattern starts again.
-- **GRID**: **1/4**, **1/8** or **1/16** makes every chop step that note length, and drawing on the lane snaps to it. A 6/8 or 7/8 song lines up on its own eighths. **AUTO** is the old way: 32 steps spread across the pattern.
+- **CATCH UP** (next to the GRID, on in new GLIS windows): after an effect, your track drops back in time with the song on the next 1/16. Turn it off and a slow-down runs late until the pattern starts again.
 - GLIS follows Live's bars, so a time signature change in your song starts the pattern on the new bar.
-- Sets saved with GLIS 0.2 open on AUTO with CATCH UP off, so they play exactly as before.
 
 ## Drag the sound out
 
-The wave tile in MASTER (FULL view) says **DRAG OUT**. Play your track through GLIS for at least one whole pattern, then drag that tile onto an audio track in Live (or into the Arrangement). It drops the last pattern you heard as a WAV, starting on its first beat, at your song's tempo. Stopped the song already? It still gives you the last pattern that had sound in it.
+The tile at the bottom right says **DRAG OUT**. Play your track through GLIS for at least one whole pattern, then drag that tile onto an audio track in Live (or into the Arrangement). It drops the last pattern you heard as a WAV, starting on its first beat, at your song's tempo. Stopped the song already? It still gives you the last pattern that had sound in it.
 
 The files are kept in **Music > McEastlandAudio > GLIS Bounces**, so your Live Set still finds them later. Right-click the tile to open that folder.
 
 ## Play it from a controller
 
-The eight knobs along the bottom, SPEED, SIZE, SCATTER, PITCH, TAPE, FILTER, CRUSH and ECHO, are GLIS's first eight controls, so the first eight knobs on most MIDI keyboards (like a Komplete Kontrol S49) land on them. Turning TAPE, FILTER, CRUSH or ECHO switches that effect on. To tie anything else to a knob, press **MIDI LEARN**, click the control (a lane point, chop step or pad too), then turn the knob. Click the GLIS logo at the top left for the version and these tips.
+The eight SOUND knobs, BEND, CHOP, TAPE, DIRT, SPACE, FILTER, LOW KEEP and MIX, are GLIS's first eight controls, so the first eight knobs on most MIDI keyboards (like a Komplete Kontrol S49) land on them. The numbers 1 to 8 under them show which knob is which. To tie anything else to a knob or a pad to a button, press **MIDI**, click the control (or right-click a pad), then move the knob or press the button. Click the GLIS logo at the top left for the version and these tips.
 
-Sets made with GLIS 0.4 or older still play exactly the same, and open in FULL. Their GLITCH keeps its old sound (CLASSIC); new GLIS windows start on JUMP.
+## Sets made with an older GLIS
+
+Sets and presets made with GLIS 0.5 or older open with their time lane, chop steps and pad rows turned into blocks: slow stretches become HALF, stops become STOP, backwards becomes REVERSE, and RPT, SKIP and GLCH steps become REPEAT, SHUFFLE and GLITCH. Most sound the same, but a few lanes with steep curves may sound a little different, because the blocks play whole effects. GLIS 0.6 no longer plays pads from MIDI notes, so a MIDI clip that played the old pads does nothing now. Record the pads as automation instead.
 
 ## Updating
 

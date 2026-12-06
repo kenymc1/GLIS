@@ -1,7 +1,7 @@
 #pragma once
 // GLIS - MODES: one click sets up the whole engine for a kind of sound, and four macro knobs play it.
 // A mode works on top of your settings while it's on: it takes over the parts it names (grains, colour) and
-// leaves the time lane, chops and moves to you. OFF leaves everything exactly as you set it.
+// leaves the blocks and pads to you. OFF leaves everything exactly as you set it.
 #include <array>
 #include <cmath>
 #include "EngineParams.h"
@@ -27,7 +27,7 @@ inline const ModeInfo& modeInfo (int m)
               "Pick a mode to bring the macros to life.", "Pick a mode to bring the macros to life." } } },
         { "PURE", "a clean varispeed, nothing added",
           { { "BEND", "GRAIN", "SPACE", "TONE" } },
-          { { "BEND: how hard the lane bends. Middle plays it as drawn.",
+          { { "BEND: how hard the effects bend. Middle plays them as set.",
               "GRAIN: short and tight to the left, long and smooth to the right.",
               "SPACE: narrow to wide.",
               "TONE: darker to the left, brighter to the right." } } },
@@ -36,19 +36,19 @@ inline const ModeInfo& modeInfo (int m)
           { { "GRIT: fewer bits and a lower sample rate.",
               "AGE: tape wear and a darker top end.",
               "MUFFLE: how far the filter closes as the speed drops.",
-              "BEND: how hard the lane bends. Middle plays it as drawn." } } },
+              "BEND: how hard the effects bend. Middle plays them as set." } } },
         { "WARBLE", "a stretched cassette that won't sit still",
           { { "WOBBLE", "WARMTH", "ECHO", "BEND" } },
           { { "WOBBLE: how far the tape swings in pitch.",
               "WARMTH: tape saturation and a softer top.",
               "ECHO: synced repeats under the warble. All the way left is off.",
-              "BEND: how hard the lane bends. Middle plays it as drawn." } } },
+              "BEND: how hard the effects bend. Middle plays them as set." } } },
         { "HAZE", "a slow blur that smears into itself",
           { { "BLUR", "TRAILS", "SHINE", "BEND" } },
           { { "BLUR: longer grains from looser moments.",
               "TRAILS: feeds the haze back in and adds echoes.",
               "SHINE: wider and brighter.",
-              "BEND: how hard the lane bends. Middle plays it as drawn." } } },
+              "BEND: how hard the effects bend. Middle plays them as set." } } },
         { "SHRED", "tiny grains that stutter and jump",
           { { "CHOP", "CHAOS", "SHIFT", "CRUNCH" } },
           { { "CHOP: smaller grains to the right, down to a buzz.",
@@ -60,13 +60,13 @@ inline const ModeInfo& modeInfo (int m)
           { { "SWEEP: how deep the comb sweeps.",
               "RESO: how much the comb rings.",
               "RATE: a slow 4-bar sweep to the left, a fast 1/8 to the right, always in time.",
-              "BEND: how hard the lane bends. Middle plays it as drawn." } } },
+              "BEND: how hard the effects bend. Middle plays them as set." } } },
         { "GHOST", "your track in key, shifted and hovering",
           { { "SHIFT", "FEED", "AIR", "BEND" } },
           { { "SHIFT: moves it down or up, in fifths and octaves, staying in key. Middle is none.",
               "FEED: feeds it back in, so it hangs in the air.",
               "AIR: brighter and wider.",
-              "BEND: how hard the lane bends. Middle plays it as drawn." } } },
+              "BEND: how hard the effects bend. Middle plays them as set." } } },
     };
     return modes[std::clamp (m, 0, kNumModes - 1)];
 }

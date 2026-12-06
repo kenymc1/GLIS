@@ -1,6 +1,6 @@
 // GLIS - opens the built GLIS.vst3 in a window and plays a track through it in real time at 128 BPM,
 // so the screen can be checked (and screenshotted) without a DAW.
-// Usage: GlisUiPreview /path/to/GLIS.vst3 [seconds] [width] [preset=Name] [Param Name=0..1 ...] [hold=Move@seconds] [shot=out.png]
+// Usage: GlisUiPreview /path/to/GLIS.vst3 [seconds] [width] [preset=Name] [Param Name=0..1 ...] [hold=Pad Name@seconds] [blocks="row:start:len ..."] [shot=out.png]
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <cstdio>
@@ -82,6 +82,7 @@ static void loadPreset (juce::AudioPluginInstance& inst, const juce::String& nam
                     e->setAttribute ("value", v);
                 }
     plugin->setAttribute ("presetName", fp->name);
+    plugin->setAttribute ("blocks", juce::String (fp->blocks));
     juce::MemoryBlock c2;
     juce::AudioProcessor::copyXmlToBinary (*plugin, c2);
     c2.append (trailer.getData(), trailer.getSize());
@@ -94,7 +95,7 @@ static void loadPreset (juce::AudioPluginInstance& inst, const juce::String& nam
 
 int main (int argc, char** argv)
 {
-    if (argc < 2) { std::printf ("usage: GlisUiPreview GLIS.vst3 [seconds] [width] [preset=Name] [Param=value ...] [hold=Move@seconds] [shot=out.png]\n"); return 2; }
+    if (argc < 2) { std::printf ("usage: GlisUiPreview GLIS.vst3 [seconds] [width] [preset=Name] [Param=value ...] [hold=Pad Name@seconds] [blocks=row:start:len,...] [shot=out.png]\n"); return 2; }
     const double seconds = argc > 2 ? std::atof (argv[2]) : 6.0;
     const int width = argc > 3 ? std::atoi (argv[3]) : 1000;
     juce::ScopedJuceInitialiser_GUI gui;
@@ -118,9 +119,9 @@ int main (int argc, char** argv)
         const auto name = kv.upToFirstOccurrenceOf ("=", false, false), value = kv.fromFirstOccurrenceOf ("=", false, false);
         if (name == "shot") { shotPath = value; continue; }
         if (name == "preset") { loadPreset (*inst, value); continue; }
-        if (name == "view" || name == "lane")
+        if (name == "blocks")
         {
-            // these live in GLIS's own state, not in a parameter
+            // the painted blocks live in GLIS's own state, not in a parameter
             juce::MemoryBlock st; inst->getStateInformation (st);
             auto host = juce::AudioProcessor::getXmlFromBinary (st.getData(), (int) st.getSize());
             juce::MemoryBlock comp;
@@ -132,8 +133,7 @@ int main (int argc, char** argv)
                 if (len < comp.getSize()) trailer.append (static_cast<const char*> (comp.getData()) + len, comp.getSize() - len);
                 if (plugin != nullptr)
                 {
-                    if (name == "view") plugin->setAttribute ("view", value);
-                    else plugin->setAttribute ("edit_lane", value.getIntValue());
+                    plugin->setAttribute ("blocks", value);
                     juce::MemoryBlock nc; juce::AudioProcessor::copyXmlToBinary (*plugin, nc);
                     nc.append (trailer.getData(), trailer.getSize());
                     c->deleteAllChildElements(); c->addTextElement (nc.toBase64Encoding());

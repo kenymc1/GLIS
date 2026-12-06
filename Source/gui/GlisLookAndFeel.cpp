@@ -294,6 +294,15 @@ void GlisLookAndFeel::drawButtonBackground (juce::Graphics& g, juce::Button& b, 
     const float radius = (float) b.getProperties().getWithDefault ("radius", 6.0);
     const bool blue = isBlue (b);
     const bool outline = (bool) b.getProperties().getWithDefault ("outline", false);
+    if (b.getToggleState() && ! outline && b.getProperties().contains ("fill"))
+    {
+        const juce::Colour f ((juce::uint32) (juce::int64) b.getProperties()["fill"]);
+        g.setColour (f.withAlpha (0.16f));
+        g.fillRoundedRectangle (r.expanded (2.0f), radius + 2.0f);
+        g.setColour (f);
+        g.fillRoundedRectangle (r, radius);
+        return;
+    }
     if (b.getToggleState() && ! outline)
     {
         g.setColour ((blue ? col::blue : col::acc).withAlpha (0.14f));
@@ -367,7 +376,7 @@ namespace glis::ui
 {
 void GlisLookAndFeel::drawCallOutBoxBackground (juce::CallOutBox& box, juce::Graphics& g, const juce::Path& path, juce::Image&)
 {
-    const juce::Colour edgeC ((juce::uint32) (juce::int64) box.getProperties().getWithDefault ("edge", (juce::int64) col::fxGlch.getARGB()));
+    const juce::Colour edgeC ((juce::uint32) (juce::int64) box.getProperties().getWithDefault ("edge", (juce::int64) col::acc.getARGB()));
     g.setColour (juce::Colours::black.withAlpha (0.5f));
     g.fillPath (path, juce::AffineTransform::translation (0.0f, 3.0f));
     g.setColour (col::panel);

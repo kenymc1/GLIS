@@ -24,7 +24,7 @@ PresetBar::PresetBar (GlisAudioProcessor& p) : proc (p)
     prev.setTooltip ("Previous preset.");
     next.setTooltip ("Next preset.");
     saveButton.setTooltip ("Save these settings as your own preset.");
-    dice.setTooltip ("RANDOMISE: a fresh warp: new lane, chops, grains and colour. Locked parts stay put. UNDO goes back.");
+    dice.setTooltip ("RANDOMISE: a fresh warp: new blocks, pad settings and sound. Locked parts stay put. UNDO goes back.");
     midi.setTooltip ("MIDI LEARN: press, click a control, then turn a knob on your keyboard. Press again when you're done. Right-click any control for more.");
     undo.setTooltip ("Undo the last change.");
     redo.setTooltip ("Redo what you undid.");
