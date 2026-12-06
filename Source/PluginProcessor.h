@@ -109,6 +109,21 @@ public:
     /** The CC number that moves a control, or -1. */
     int ccFor (const juce::String& paramId) const;
 
+    // ---- 0.7: REC, your pad pushes recorded into the SEQUENCER
+    bool isRecArmed() const { return getPlain ("act_rec") > 0.5f; }
+    void toggleRec();
+    /** 0 off, 1 waiting for the top of the pattern, 2 recording. */
+    int getRecState() const { return engine.recStateNow.load(); }
+    /** Where a held pad's block began in this pass (in 1/32 cells), or -1. */
+    float recOpenCell (int row) const { return row >= 0 && row < glis::kNumFx ? recOpen[(size_t) row] : -1.0f; }
+    /** Which pass of the pattern REC is on (1, 2, ...), or 0. */
+    int getRecPass() const { return recPassNo; }
+    /** Turns what the engine heard into blocks. The timer calls it; tests call it straight. */
+    void pollRecording();
+    /** Takes the last recorded pass back out (the pass you're in, if it has anything yet). */
+    void undoTake();
+    bool canUndoTake() const { return (recInPass && blocksMsg != passBefore) || ! takes.empty(); }
+
     glis::EngineParams readParams() const;
 
     // ---- drag-out: the last pattern you heard, as a WAV file for your DAW
@@ -161,6 +176,20 @@ private:
     glis::Blocks blocksMsg, blocksShared, blocksAudio;
     juce::SpinLock blocksLock;
     std::atomic<bool> blocksDirty { false };
+
+    // REC
+    void finishPass();
+    void forgetTakes();
+    void commitRec (int row, float from, float to, int cells);
+    std::array<float, glis::kNumFx> recOpen {};
+    std::array<bool, glis::kNumFx> recTouched {};
+    bool recInPass = false;
+    int recPassNo = 0;
+    glis::Blocks passBefore;
+    struct Take { glis::Blocks before, after; };
+    std::vector<Take> takes;
+    int recIndex = -1, undoTakeIndex = -1;
+    std::vector<float> ccLast;
 
     // MIDI learn (the audio thread reads the map and queues moves; the message thread applies them)
     std::atomic<bool> learning { false };

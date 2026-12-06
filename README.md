@@ -13,6 +13,7 @@ GLIS records your track as it plays and bends it in time with your song: tape st
   - **TIME:** STOP (a real tape stop, with START UP), SPINBACK, HALF, REVERSE, STRETCH and FREEZE.
   - **CHOP:** REPEAT, SHUFFLE, SCRATCH, GLITCH and CRUSH.
 - **PADS:** the same eleven effects. Hold one to play it live: it lands on the beat (LANDS ON) and records into your DAW as automation. LATCH makes a tap hold. Every pad's dots open its settings card, and those settings shape its painted blocks too. GLITCH and SHUFFLE have dice and a LOCK. GLITCH keeps CLASSIC, JUMP, SWEEP UP and SWEEP DOWN, CHAOS, RANGE, RATE, ACCEL, SPREAD and FREQ JUMP.
+- **REC:** arm it, play your song and hold the pads: what you play paints into the SEQUENCER as blocks, snapped to the GRID. It starts at the top of the pattern and records while the song plays. While it's on, the pads land on the GRID, so a block sits where you heard it. ADD keeps adding each time round; REPLACE clears a row the first time you press its pad. UNDO TAKE takes back the last pass. Right-click REC or UNDO TAKE to tie it to a button on your keyboard.
 - **CATCH UP:** after every effect, your track drops back in time with the song.
 - **MODES:** PURE, DUSTY, WARBLE, HAZE, SHRED, JET and GHOST set up a whole sound in one click, and four macro knobs play each one.
 - **SOUND:** BEND, CHOP, TAPE, DIRT, SPACE, FILTER, LOW KEEP and MIX. They're GLIS's first eight controls, so a keyboard's first eight knobs (like a Komplete Kontrol S49) land on them.

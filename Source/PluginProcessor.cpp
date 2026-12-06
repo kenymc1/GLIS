@@ -45,11 +45,11 @@ juce::String formatValue (const ParamDef& d, float v)
 }
 
 /** A press, not a setting: undo, presets and snapshots leave it alone. */
-bool isAction (const std::string& id) { return id.rfind ("fx_", 0) == 0; }
+bool isAction (const std::string& id) { return id.rfind ("fx_", 0) == 0 || id.rfind ("act_", 0) == 0; }
 /** Parameters that belong to the session rather than to a sound. */
 bool isSession (const std::string& id)
 {
-    return id == "in_gain" || id == "out_gain" || id == "quantise" || id == "latch";
+    return id == "in_gain" || id == "out_gain" || id == "quantise" || id == "latch" || id == "rec_mode";
 }
 } // namespace
 
@@ -108,7 +108,11 @@ GlisAudioProcessor::GlisAudioProcessor()
         auto* param = dynamic_cast<juce::RangedAudioParameter*> (apvts.getParameter (d.id));
         params.add (param);
         param->addListener (this);
+        if (d.id == "act_rec") recIndex = params.size() - 1;
+        if (d.id == "act_undo_take") undoTakeIndex = params.size() - 1;
     }
+    recOpen.fill (-1.0f);
+    ccLast.assign ((size_t) params.size(), 0.0f);
     refreshUserPresets();
     putBlocks ({});
     startTimerHz (30);
@@ -158,6 +162,8 @@ EngineParams GlisAudioProcessor::readParams() const
     e.bars = lengthBars (i ("pattern"), i ("long_len"));
     e.catchUp = b ("catch_up"); e.quantise = i ("quantise"); e.latch = b ("latch");
     for (int k = 0; k < kNumFx; ++k) e.padPressed[(size_t) k] = b (fxPadId (k));
+    e.recArmed = b ("act_rec");
+    e.gridQ = gridCells (i ("seq_grid")) * kCellQ;
 
     e.stopLen = i ("stop_len"); e.stopCurve = pc ("stop_curve"); e.stopPitch = pc ("stop_pitch"); e.stopStart = i ("stop_start"); e.stopWobble = pc ("stop_wobble");
     e.spinLen = i ("spin_len"); e.spinSpeed = v ("spin_speed"); e.spinCurve = pc ("spin_curve"); e.spinBlur = pc ("spin_blur");
@@ -382,11 +388,148 @@ void GlisAudioProcessor::timerCallback()
         {
             const auto mv = ccQueue[(size_t) k];
             if (mv.param < 0 || mv.param >= params.size()) continue;
+            // REC and UNDO TAKE are buttons: a press (the knob going up past half way) does them once
+            if (mv.param == recIndex || mv.param == undoTakeIndex)
+            {
+                const bool pressed = mv.value >= 0.5f && ccLast[(size_t) mv.param] < 0.5f;
+                ccLast[(size_t) mv.param] = mv.value;
+                if (pressed) { if (mv.param == recIndex) toggleRec(); else undoTake(); }
+                continue;
+            }
             params[mv.param]->setValueNotifyingHost (mv.value);
         }
     };
     apply (scope.startIndex1, scope.blockSize1);
     apply (scope.startIndex2, scope.blockSize2);
+
+    pollRecording();
+    // UNDO TAKE pressed from the host (a DAW's own MIDI map): do it once, and let the button go again
+    if (undoTakeIndex >= 0 && params[undoTakeIndex]->getValue() > 0.5f)
+    {
+        params[undoTakeIndex]->setValueNotifyingHost (0.0f);
+        undoTake();
+    }
+}
+
+//==============================================================================
+// REC
+void GlisAudioProcessor::toggleRec()
+{
+    setParamPlain ("act_rec", isRecArmed() ? 0.0f : 1.0f);
+}
+
+void GlisAudioProcessor::finishPass()
+{
+    if (! recInPass) return;
+    if (blocksMsg != passBefore)
+    {
+        takes.push_back ({ passBefore, blocksMsg });
+        if (takes.size() > 64) takes.erase (takes.begin());
+        // one undo step per pass; the settings stay as they are now
+        pushUndo ({ captureValues(), passBefore.toString() });
+    }
+    passBefore = blocksMsg;
+}
+
+void GlisAudioProcessor::forgetTakes()
+{
+    takes.clear();
+    passBefore = blocksMsg;
+    recOpen.fill (-1.0f);
+    recTouched.fill (false);
+}
+
+void GlisAudioProcessor::commitRec (int row, float from, float to, int cells)
+{
+    const int g = gridCells ((int) std::lround (getPlain ("seq_grid")));
+    const int end = std::clamp (cells, 1, kCells);
+    int s = (int) std::lround (from / (float) g) * g;
+    int e = (int) std::lround (to / (float) g) * g;
+    s = std::clamp (s, 0, end - 1);
+    e = std::min (e, end);
+    if (e <= s) e = std::min (s + g, end);
+    if (e <= s) return;
+    auto b = blocksMsg;
+    b.mergeBlock (row, s, e - s);
+    putBlocks (b);
+}
+
+void GlisAudioProcessor::pollRecording()
+{
+    std::array<glis::Engine::RecEvent, 256> evs;
+    for (int guard = 0; guard < 64; ++guard)
+    {
+        const int n = engine.readRecEvents (evs.data(), (int) evs.size());
+        if (n == 0) break;
+        for (int k = 0; k < n; ++k)
+        {
+            const auto& ev = evs[(size_t) k];
+            const bool rowOk = ev.row >= 0 && ev.row < kNumFx;
+            switch (ev.type)
+            {
+                case glis::Engine::recPass:
+                    finishPass();
+                    passBefore = blocksMsg;
+                    recTouched.fill (false);
+                    recOpen.fill (-1.0f);
+                    recInPass = true;
+                    ++recPassNo;
+                    break;
+                case glis::Engine::recDown:
+                    if (! recInPass || ! rowOk) break;
+                    if (getPlain ("rec_mode") > 0.5f && ! recTouched[(size_t) ev.row])
+                    {
+                        // REPLACE: the first press on a row in a pass clears that row across the pattern
+                        auto b = blocksMsg;
+                        b.eraseRange (ev.row, 0, std::clamp (ev.cells, 1, kCells));
+                        putBlocks (b);
+                    }
+                    recTouched[(size_t) ev.row] = true;
+                    recOpen[(size_t) ev.row] = ev.cell;
+                    break;
+                case glis::Engine::recUp:
+                    if (! recInPass || ! rowOk || recOpen[(size_t) ev.row] < 0.0f) break;
+                    commitRec (ev.row, recOpen[(size_t) ev.row], ev.cell, ev.cells);
+                    recOpen[(size_t) ev.row] = -1.0f;
+                    break;
+                case glis::Engine::recEnd:
+                    finishPass();
+                    recInPass = false;
+                    recPassNo = 0;
+                    recOpen.fill (-1.0f);
+                    recTouched.fill (false);
+                    break;
+                default: break;
+            }
+        }
+    }
+}
+
+void GlisAudioProcessor::undoTake()
+{
+    if (recInPass && blocksMsg != passBefore)
+    {
+        // the pass you're in: back to how it started (a pad you're still holding starts again on your next press)
+        auto b = passBefore;
+        b.muted = blocksMsg.muted;
+        putBlocks (b);
+        passBefore = blocksMsg;
+        recOpen.fill (-1.0f);
+        recTouched.fill (false);
+        return;
+    }
+    while (! takes.empty())
+    {
+        const auto t = takes.back();
+        takes.pop_back();
+        const auto r = Blocks::revert (blocksMsg, t.before, t.after);
+        if (r != blocksMsg)
+        {
+            setBlocks (r);
+            if (recInPass) passBefore = blocksMsg;
+            return;
+        }
+    }
 }
 
 //==============================================================================
@@ -540,6 +683,7 @@ void GlisAudioProcessor::undo()
     undoStack.pop_back();
     applyAll (e.snap, false);
     apvts.state.setProperty ("presetName", e.name, nullptr);
+    if (recInPass) { passBefore = blocksMsg; recOpen.fill (-1.0f); }
 }
 
 void GlisAudioProcessor::redo()
@@ -550,6 +694,7 @@ void GlisAudioProcessor::redo()
     redoStack.pop_back();
     applyAll (e.snap, false);
     apvts.state.setProperty ("presetName", e.name, nullptr);
+    if (recInPass) { passBefore = blocksMsg; recOpen.fill (-1.0f); }
 }
 
 //==============================================================================
@@ -629,6 +774,7 @@ void GlisAudioProcessor::loadPreset (int index)
     }
     apvts.state.setProperty ("presetName", pr.name, nullptr);
     pushUndo (before, beforeName);
+    forgetTakes();
 }
 
 void GlisAudioProcessor::stepPreset (int delta)
@@ -793,6 +939,7 @@ void GlisAudioProcessor::selectSnapshot (int i)
     applyAll (s, true);
     apvts.state.setProperty ("presetName", t.getProperty ("presetName", nowName), nullptr);
     pushUndo (now, nowName);
+    forgetTakes();
 }
 
 void GlisAudioProcessor::copySnapshotTo (int i)
@@ -880,6 +1027,7 @@ void GlisAudioProcessor::setStateInformation (const void* data, int sizeInBytes)
             apvts.replaceState (tree);
             putBlocks (Blocks::fromString (apvts.state.getProperty ("blocks", "").toString().toStdString()));
             undoStack.clear(); redoStack.clear();
+            forgetTakes();
             loadMidiMap();
             engine.resync();
         }

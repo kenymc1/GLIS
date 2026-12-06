@@ -470,6 +470,79 @@ int main()
         CHECK (onThrough (s, fxHalf, beat + kBlock, 2 * beat - kBlock) && onThrough (s, fxRev, 3 * beat + kBlock, 4 * beat - kBlock), "and the converted set plays them in the same places");
     }
 
+    std::printf ("\nREC: the pads tell the plugin what to paint\n");
+    {
+        Engine e;
+        auto p = cleanParams();
+        p.recArmed = true; p.gridQ = 0.25;   // GRID 1/16
+        std::vector<Engine::RecEvent> evs;
+        std::array<Engine::RecEvent, 256> tmp;
+        auto qAt = [] (int b) { return 2.0 + (double) (b * kBlock) / kSr * 2.0; };   // start mid-pattern, at beat 3
+        run (e, p, 7.6, sine (220.0f), [&] (int b, EngineParams& q, Transport& t)
+        {
+            t.ppq = qAt (b);
+            const double x = t.ppq;
+            q.padPressed[fxRepeat] = (x >= 3.0 && x < 4.0) || (x >= 9.0 && x < 10.0);
+            q.padPressed[fxGlitch] = x >= 15.0 && x < 16.5;
+            for (int n; (n = e.readRecEvents (tmp.data(), (int) tmp.size())) > 0;) evs.insert (evs.end(), tmp.begin(), tmp.begin() + n);
+        });
+        for (int n; (n = e.readRecEvents (tmp.data(), (int) tmp.size())) > 0;) evs.insert (evs.end(), tmp.begin(), tmp.begin() + n);
+        juce::String seq;
+        for (auto& v : evs) seq << (v.type == Engine::recPass ? "P" : v.type == Engine::recDown ? "D" : v.type == Engine::recUp ? "U" : "E") << v.row << "@" << juce::String (v.cell, 1) << " ";
+        CHECK (! evs.empty() && evs[0].type == Engine::recPass && evs[0].cell < 0.5f && evs[0].cells == 64,
+               "REC waits for the top of the pattern: the first thing it sends is a new pass at cell 0 of 64 (%s)", seq.toRawUTF8());
+        int downs = 0;
+        const Engine::RecEvent* d1 = nullptr; const Engine::RecEvent* u1 = nullptr;
+        for (auto& v : evs) if (v.row == fxRepeat) { if (v.type == Engine::recDown) { ++downs; if (! d1) d1 = &v; } if (v.type == Engine::recUp && ! u1) u1 = &v; }
+        CHECK (downs == 1 && d1 != nullptr && u1 != nullptr && d1->cell >= 7.9f && d1->cell <= 10.1f && u1->cell >= 15.5f && u1->cell <= 18.5f,
+               "a press before the top isn't recorded, a press on beat 2 lands on the next GRID line (where you hear it) and is sent as cells %.1f to %.1f",
+               d1 ? d1->cell : -1.0f, u1 ? u1->cell : -1.0f);
+        // GLITCH held across the end of the pass: cut at 64, a new pass, then on again from 0
+        int at = -1;
+        for (size_t k = 0; k + 3 < evs.size(); ++k)
+            if (evs[k].type == Engine::recUp && evs[k].row == fxGlitch && evs[k + 1].type == Engine::recPass && evs[k + 2].type == Engine::recDown && evs[k + 2].row == fxGlitch) at = (int) k;
+        CHECK (at >= 0 && std::abs (evs[(size_t) at].cell - 64.0f) < 0.01f && evs[(size_t) at + 2].cell < 0.5f,
+               "a pad held over the end of the pattern is cut at the end of the pass and goes on in the next");
+        bool upAfter = false;
+        if (at >= 0) for (size_t k = (size_t) at + 3; k < evs.size(); ++k) if (evs[k].type == Engine::recUp && evs[k].row == fxGlitch) upAfter = evs[k].cell >= 3.5f && evs[k].cell <= 6.5f;
+        CHECK (upAfter, "and lets go about where you let go (half a beat into the next pass)");
+    }
+    {
+        // the host stopped: nothing is recorded, and stopping mid-pass closes the pass
+        Engine e;
+        auto p = cleanParams();
+        p.recArmed = true; p.gridQ = 0.25;
+        std::vector<Engine::RecEvent> evs;
+        std::array<Engine::RecEvent, 256> tmp;
+        run (e, p, 3.0, sine (220.0f), [&] (int b, EngineParams& q, Transport& t)
+        {
+            t.playing = b * kBlock < kSr;   // plays for a second, then stops
+            q.padPressed[fxStop] = b * kBlock > kSr / 2;
+            for (int n; (n = e.readRecEvents (tmp.data(), (int) tmp.size())) > 0;) evs.insert (evs.end(), tmp.begin(), tmp.begin() + n);
+        });
+        bool endAfterUp = false; int downs = 0;
+        for (size_t k = 0; k < evs.size(); ++k)
+        {
+            if (evs[k].type == Engine::recDown) ++downs;
+            if (evs[k].type == Engine::recEnd) endAfterUp = k > 0 && evs[k - 1].type == Engine::recUp && evs[k - 1].row == fxStop && k + 1 == evs.size();
+        }
+        CHECK (downs == 1 && endAfterUp && e.recStateNow.load() == 0,
+               "stopping the song closes the held pad and the pass, and REC records nothing more while it's stopped");
+    }
+    {
+        // while REC is on, a pad lands on the SEQUENCER's GRID, not on LANDS ON
+        Engine e;
+        auto p = cleanParams();
+        p.quantise = 3;            // LANDS ON: the next bar
+        p.recArmed = true; p.gridQ = 0.25;
+        Seen s;
+        const int pressAt = beat + beat / 3;
+        run (e, p, 2.0, sine (220.0f), [&] (int b, EngineParams& q, Transport&) { q.padPressed[fxRev] = b * kBlock >= pressAt; }, &s);
+        int firstOn = -1;
+        for (size_t k = 0; k < s.pads.size(); ++k) if ((s.pads[k] >> fxRev) & 1) { firstOn = (int) k * kBlock; break; }
+        CHECK (firstOn >= pressAt && firstOn <= pressAt + beat / 4 + kBlock, "a pad lands within a 1/16 of the press, not at the next bar (%d samples late)", firstOn - pressAt);
+    }
+
     std::printf ("\nStress: random blocks, settings and pads\n");
     {
         std::mt19937 rng (12345);

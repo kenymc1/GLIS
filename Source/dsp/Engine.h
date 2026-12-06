@@ -50,6 +50,21 @@ public:
 
     double getSampleRate() const { return sr; }
 
+    // ---- REC: while it records, the engine tells the plugin when each pad starts and stops being heard, as a
+    // position in the pattern (in 1/32 cells), and when a new pass of the pattern begins.
+    struct RecEvent { int type = 0; int row = -1; float cell = 0.0f; int cells = 0; };
+    enum RecType { recPass = 0, recDown, recUp, recEnd };
+    std::atomic<int> recStateNow { 0 };       // 0 off, 1 waiting for the top of the pattern, 2 recording
+    /** Takes the waiting REC events (message thread). Returns how many it wrote. */
+    int readRecEvents (RecEvent* out, int maxCount)
+    {
+        const auto scope = recFifo.read (std::min (maxCount, recFifo.getNumReady()));
+        int k = 0;
+        for (int i = 0; i < scope.blockSize1; ++i) out[k++] = recQ[(size_t) (scope.startIndex1 + i)];
+        for (int i = 0; i < scope.blockSize2; ++i) out[k++] = recQ[(size_t) (scope.startIndex2 + i)];
+        return k;
+    }
+
     /** Snaps the warped sound back to "now" on the next block (a preset or a set was loaded). Any thread. */
     void resync() noexcept { resyncFlag.store (true); }
 
@@ -151,6 +166,22 @@ private:
     std::array<bool, kNumFx> padActive {}, waiting {}, lastRequest {}, lastRaw {}, tapPending {};
     std::array<juce::int64, kNumFx> waitIndex {};
     std::array<double, kNumFx> tapUntil {}, minUntil {};
+
+    // REC
+    static constexpr int kRecQueue = 2048;
+    std::array<RecEvent, kRecQueue> recQ {};
+    juce::AbstractFifo recFifo { kRecQueue };
+    int recState = 0;
+    std::array<bool, kNumFx> recPad {};
+    juce::int64 recPIdx = 0;
+    float recLastCell = 0.0f;
+    void pushRec (int type, int row, float cell, int cells) noexcept
+    {
+        const auto scope = recFifo.write (1);
+        RecEvent re { type, row, cell, cells };
+        if (scope.blockSize1 > 0) recQ[(size_t) scope.startIndex1] = re;
+        else if (scope.blockSize2 > 0) recQ[(size_t) scope.startIndex2] = re;
+    }
 
     // glitch and crush
     GlitchRun glitch;

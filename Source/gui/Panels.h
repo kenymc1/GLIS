@@ -33,6 +33,34 @@ private:
     int shownMode = -1;
 };
 
+/** REC (0.7): while it's on, what you play on the PADS paints into the SEQUENCER. Right-click ties it to a
+    button on your keyboard. */
+class RecButton final : public juce::Button, public Learnable
+{
+public:
+    explicit RecButton (GlisAudioProcessor& p);
+    void paintButton (juce::Graphics&, bool over, bool down) override;
+    void clicked (const juce::ModifierKeys&) override;
+    void update();
+private:
+    GlisAudioProcessor& proc;
+    bool armed = false;
+    int state = 0;
+    float pulse = 0.0f;
+    LearnClick learn { *this, "act_rec" };
+};
+
+/** A button that does one thing and can be tied to a button on your keyboard (UNDO TAKE). */
+class ActionChip final : public juce::TextButton, public Learnable
+{
+public:
+    ActionChip (const juce::String& t, const std::string& paramId) : juce::TextButton (t), Learnable (*this, paramId), id (paramId) {}
+    void clicked (const juce::ModifierKeys& m) override { if (! m.isPopupMenu()) juce::TextButton::clicked (m); }
+    const std::string id;
+private:
+    LearnClick learn { *this, id };
+};
+
 /** The SEQUENCER: eleven rows, one for each effect. Paint a block and its effect plays every time the pattern
     comes round. Drag a block to move it, drag its edge to make it longer, right-click to erase it, click a row's
     colour bar to mute the row. */
@@ -73,6 +101,12 @@ private:
     juce::TextButton newBtn { "NEW" }, clearBtn { "CLEAR" };
     DiceButton dice { col::acc };
     LockButton lock;
+    RecButton rec;
+    ActionChip undoTake { "UNDO TAKE", "act_undo_take" };
+    ChoiceChips recMode;
+    int recState = 0, recPass = 0;
+    bool recArmed = false;
+    std::array<float, kNumFx> openShown {};
 
     Blocks shown;
     int cells = 64, bars = 2, beatsPerBar = 4, active = 0, hoverRow = -1;
@@ -112,7 +146,7 @@ private:
     GlisAudioProcessor& proc;
     Dots dots;
     DiceButton dice;
-    bool down = false, lit = false, fromPad = false, waiting = false, latched = false;
+    bool down = false, lit = false, fromPad = false, waiting = false, latched = false, recording = false;
     float pulse = 0.0f;
     juce::String value;
 };
@@ -171,6 +205,8 @@ private:
     ParamToggle latch;
     ChoiceBox quant;
     LockButton lock;
+    bool recShown = false;
+    juce::String gridShown;
     juce::Component::SafePointer<juce::CallOutBox> card;
     int cardFx = -1;
 };

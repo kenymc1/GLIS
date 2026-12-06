@@ -87,6 +87,42 @@ struct Blocks
         setBit (start[(size_t) row], from, true);
     }
 
+    /** Adds a recorded block on top of what's there (REC in ADD): it joins any block it touches inside its span,
+        and a block it starts inside keeps going. */
+    void mergeBlock (int row, int from, int len) noexcept
+    {
+        if (row < 0 || row >= kNumFx) return;
+        from = std::clamp (from, 0, kCells - 1);
+        len = std::clamp (len, 1, kCells - from);
+        const bool inside = isOn (row, from);
+        for (int c = from; c < from + len; ++c)
+        {
+            setBit (on[(size_t) row], c, true);
+            if (c > from) setBit (start[(size_t) row], c, false);
+        }
+        if (! inside) setBit (start[(size_t) row], from, true);
+    }
+
+    /** Takes one recorded take back out: every cell the take changed (before -> after) goes back to how it was
+        before, and everything else stays as it is now, so painting done since then is kept. */
+    static Blocks revert (const Blocks& now, const Blocks& before, const Blocks& after) noexcept
+    {
+        Blocks r = now;
+        for (size_t row = 0; row < (size_t) kNumFx; ++row)
+            for (size_t w = 0; w < (size_t) kWords; ++w)
+            {
+                const uint64_t mask = (before.on[row][w] ^ after.on[row][w]) | (before.start[row][w] ^ after.start[row][w]);
+                r.on[row][w] = (now.on[row][w] & ~mask) | (before.on[row][w] & mask);
+                r.start[row][w] = ((now.start[row][w] & ~mask) | (before.start[row][w] & mask)) & r.on[row][w];
+            }
+        // a block whose first cell went back to empty starts again at its next cell
+        for (int row = 0; row < kNumFx; ++row)
+            for (int c = 0; c < kCells; ++c)
+                if (r.isOn (row, c) && (c == 0 || ! r.isOn (row, c - 1)))
+                    setBit (r.start[(size_t) row], c, true);
+        return r;
+    }
+
     /** Every block on a row, as (first cell, length). */
     std::vector<std::pair<int, int>> blocksOf (int row) const
     {

@@ -277,7 +277,18 @@ inline const std::vector<ParamDef>& paramDefs()
         F ("duck", "Duck", 0, 100, 0, "%", "Drops the dry track while an effect plays. Only matters when MIX is under 100%.");
         for (size_t k = firstBase; k < d.size(); ++k) d[k].automatable = false;
 
-        // the version a parameter first appeared in (AU hosts use it): new in 0.6 is 5
+        // ---- REC (0.7): records what you play on the pads into the SEQUENCER. REC and UNDO TAKE are presses
+        // (MIDI learn can put them on your keyboard's buttons); ADD or REPLACE is how a pass treats what's there.
+        B ("act_rec", "Rec", false,
+           "REC: records your pad pushes into the SEQUENCER. It starts at the top of the pattern while your song plays, and every time round adds on. Right-click to put it on a button of your keyboard.");
+        B ("act_undo_take", "Undo Take", false,
+           "UNDO TAKE: takes back your last pass of REC. Right-click to put it on a button of your keyboard.");
+        C ("rec_mode", "Rec Mode", { "Add", "Replace" }, 0,
+           "ADD puts what you play on top of the blocks that are there. REPLACE wipes a row the first time you play its pad in a pass.");
+        for (const char* id : { "act_rec", "act_undo_take", "rec_mode" })
+            for (auto& q : d) if (q.id == id) q.automatable = false;
+
+        // the version a parameter first appeared in (AU hosts use it): new in 0.6 is 5, in 0.7 is 6
         for (auto& p : d)
         {
             static const char* v1[] = { "low_keep", "mix", "pattern", "quantise", "latch", "in_gain", "out_gain", "speed", "size", "smooth",
@@ -288,6 +299,7 @@ inline const std::vector<ParamDef>& paramDefs()
             if (p.id == "mode" || p.id.rfind ("macro_", 0) == 0 || p.id == "catch_up") p.version = 2;
             if (p.id.rfind ("s_", 0) == 0 || p.id == "long_len" || p.id.rfind ("gl_", 0) == 0) p.version = 4;
             if (p.id == "shf_seed" || p.id == "gl_seed" || p.id == "gl_lo" || p.id == "gl_hi") p.automatable = false;
+            if (p.id.rfind ("act_", 0) == 0 || p.id == "rec_mode") p.version = 6;
         }
         return d;
     }();

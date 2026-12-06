@@ -46,6 +46,8 @@ void Engine::reset()
     for (auto& e : ev) e = {};
     seqCounter = 0; blockOn.fill (false); lastWinner = -1; speedSm = 1.0f; recovering = false; catchPending = false;
     padActive.fill (false); waiting.fill (false); lastRequest.fill (false); lastRaw.fill (false); tapPending.fill (false);
+    if (recState == 2) pushRec (recEnd, -1, 0.0f, 0);
+    recState = 0; recPad.fill (false); recStateNow = 0;
     waitIndex.fill (0); tapUntil.fill (-1.0e18); minUntil.fill (-1.0e18);
     glitch = {}; glFilter.reset(); glAmt = glPanSm = 0.0f;
     crAmt = 0.0f; crPhase = 1.0f; crHold[0] = crHold[1] = 0.0f;
@@ -446,7 +448,22 @@ void Engine::process (juce::AudioBuffer<float>& buffer, const EngineParams& p, c
     lastPatternQ = patternQ;
     firstBlock = false;
     const double samplesPerQ = 1.0 / qps;
-    const double quant = quantiseQ (p.quantise);
+    // LANDS ON: while REC is on, the pads land on the SEQUENCER's GRID, so a take sits where you heard it
+    const double quant = p.recArmed ? std::max (kCellQ, p.gridQ) : quantiseQ (p.quantise);
+
+    // REC records while your song plays (or always, on GLIS's own clock), from the top of the next pattern
+    const double patternCells = patternQ / kCellQ;
+    const int patternCellsI = (int) std::lround (patternCells);
+    {
+        const bool canRec = p.recArmed && ! (t.hasHost && ! t.playing);
+        if (recState == 2 && ! canRec)
+        {
+            for (int e = 0; e < kNumFx; ++e) if (recPad[(size_t) e]) pushRec (recUp, e, recLastCell, patternCellsI);
+            pushRec (recEnd, -1, recLastCell, patternCellsI);
+            recPad.fill (false);
+        }
+        recState = canRec ? std::max (1, recState) : 0;
+    }
     const double wrapQ = 0.5;                 // a head running ahead of "now" jumps back this far
 
     // ---- per-block settings
@@ -577,6 +594,42 @@ void Engine::process (juce::AudioBuffer<float>& buffer, const EngineParams& p, c
             }
             if (tapPending[ee] && padActive[ee]) { tapPending[ee] = false; tapUntil[ee] = ppq + tapQ[ee]; }
             lastRequest[ee] = req;
+        }
+
+        // ---- REC: what each pad plays goes into the SEQUENCER
+        if (recState > 0)
+        {
+            const float pos = (float) (phase * patternCells);
+            if (recState == 1 && newPattern)
+            {
+                recState = 2; recPIdx = pIdx; recLastCell = pos;
+                recPad.fill (false);
+                pushRec (recPass, -1, pos, patternCellsI);
+            }
+            if (recState == 2)
+            {
+                const bool nextPass = pIdx != recPIdx;
+                const bool jumpedHere = ! nextPass && (pos < recLastCell - 0.01f || pos > recLastCell + 2.0f);
+                if (nextPass || jumpedHere)
+                {
+                    // a held pad is cut at the end of the pass (or where the song jumped from) and goes on from here
+                    const float upAt = nextPass && pIdx == recPIdx + 1 ? (float) patternCells : recLastCell;
+                    for (int e = 0; e < kNumFx; ++e) if (recPad[(size_t) e]) pushRec (recUp, e, upAt, patternCellsI);
+                    if (nextPass) pushRec (recPass, -1, pos, patternCellsI);
+                    for (int e = 0; e < kNumFx; ++e) if (recPad[(size_t) e]) pushRec (recDown, e, pos, patternCellsI);
+                    recPIdx = pIdx;
+                }
+                for (int e = 0; e < kNumFx; ++e)
+                {
+                    const auto ee = (size_t) e;
+                    if (padActive[ee] != recPad[ee])
+                    {
+                        pushRec (padActive[ee] ? recDown : recUp, e, pos, patternCellsI);
+                        recPad[ee] = padActive[ee];
+                    }
+                }
+                recLastCell = pos;
+            }
         }
 
         // ---- which effects play, and which one moves the head
@@ -901,6 +954,7 @@ void Engine::process (juce::AudioBuffer<float>& buffer, const EngineParams& p, c
         wait |= waiting[(size_t) e] ? (1 << e) : 0;
     }
     fxActive = act; padsActive = pads; padsWaiting = wait; winnerNow = winner;
+    recStateNow = recState;
     lagMs = (float) (lag / sr * 1000.0);
     for (int c = 0; c < 2; ++c) { inPeak[c] = inPk[c]; outPeak[c] = outPk[c]; }
 }

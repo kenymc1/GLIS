@@ -89,11 +89,78 @@ void ModesPanel::paint (juce::Graphics& g)
     g.drawFittedText (juce::String (info.name) + ": " + info.line, 830, 10, 128, getHeight() - 16, juce::Justification::centredLeft, 3, 0.9f);
 }
 
+// ============================================================================ RecButton
+RecButton::RecButton (GlisAudioProcessor& p) : juce::Button ("REC"), Learnable (*this, "act_rec"), proc (p)
+{
+    setTooltip ("REC: arm it and play your song. Hold a pad and it paints into its row, snapped to the GRID. "
+                "It starts at the top of the pattern and stops when you press it again. Right-click to tie it to a button on your keyboard.");
+    setMouseCursor (juce::MouseCursor::PointingHandCursor);
+}
+
+void RecButton::clicked (const juce::ModifierKeys& m)
+{
+    if (m.isPopupMenu()) return;
+    if (proc.isLearning()) { proc.learnFor ("act_rec"); return; }
+    proc.toggleRec();
+}
+
+void RecButton::update()
+{
+    const bool a = proc.isRecArmed();
+    const int st = proc.getRecState();
+    if (a && st < 2) pulse = std::fmod (pulse + 0.18f, juce::MathConstants<float>::twoPi);
+    if (a != armed || st != state || (a && st < 2)) { armed = a; state = st; repaint(); }
+}
+
+void RecButton::paintButton (juce::Graphics& g, bool over, bool down)
+{
+    const auto r = getLocalBounds().toFloat().reduced (0.5f);
+    const float rad = r.getHeight() * 0.5f;
+    const bool rolling = armed && state == 2;
+    if (armed)
+    {
+        // armed and waiting: it breathes; recording: solid red
+        const float a = rolling ? 1.0f : 0.55f + 0.3f * std::sin (pulse);
+        g.setColour (col::red.withAlpha (a));
+        g.fillRoundedRectangle (r, rad);
+    }
+    else
+    {
+        g.setColour (col::panel2.brighter (down ? 0.15f : (over ? 0.08f : 0.0f)));
+        g.fillRoundedRectangle (r, rad);
+        g.setColour (col::red.withAlpha (over ? 0.9f : 0.55f));
+        g.drawRoundedRectangle (r, rad, 1.0f);
+    }
+    const float d = 6.0f;
+    g.setColour (armed ? juce::Colours::white : col::red);
+    g.fillEllipse (r.getX() + 8.0f, r.getCentreY() - d * 0.5f, d, d);
+    glis::ui::text (g, r.getX() + 18.0f, r.getCentreY() - 6.0f, "REC", armed ? juce::Colours::white : col::label, 9.0f, W::bold, -1, 0.8f);
+}
+
 // ============================================================================ SequencerPanel
 SequencerPanel::SequencerPanel (GlisAudioProcessor& p)
     : proc (p), gridChips (p.apvts, "seq_grid"), catchUp (p.apvts, "catch_up", "CATCH UP"),
-      lock ([&p] { return p.isLocked (0); }, [&p] (bool b) { p.setLocked (0, b); })
+      lock ([&p] { return p.isLocked (0); }, [&p] (bool b) { p.setLocked (0, b); }),
+      rec (p), recMode (p.apvts, "rec_mode")
 {
+    openShown.fill (-1.0f);
+    addAndMakeVisible (rec);
+    styleChip (undoTake, 8.5f);
+    undoTake.getProperties().set ("radius", 9.0);
+    undoTake.setTooltip ("UNDO TAKE: takes back the last pass you recorded (or the pass you're in). "
+                         "Painting you did since stays. Right-click to tie it to a button on your keyboard.");
+    undoTake.onClick = [this]
+    {
+        if (proc.isLearning()) { proc.learnFor ("act_undo_take"); return; }
+        proc.undoTake();
+    };
+    addAndMakeVisible (undoTake);
+    recMode.setFontSize (8.5f);
+    recMode.gap = 4;
+    for (auto* b : recMode.buttons) b->getProperties().set ("radius", 9.0);
+    recMode.buttons[0]->setTooltip ("ADD: each pass adds what you play to the blocks already there.");
+    recMode.buttons[1]->setTooltip ("REPLACE: the first pad you press on a row in a pass clears that row, then paints what you play.");
+    addAndMakeVisible (recMode);
     gridChips.setFontSize (8.5f);
     gridChips.gap = 4;
     for (auto* b : gridChips.buttons) b->getProperties().set ("radius", 9.0);
@@ -128,8 +195,11 @@ void SequencerPanel::resized()
     newBtn.setBounds (850, 6, 50, 19);
     dice.setBounds (855, 9, 13, 13);
     catchUp.setBounds (772, 6, 74, 19);
-    gridChips.setBounds (626, 6, 140, 19);
-    lock.setBounds (566, 8, 12, 15);
+    gridChips.setBounds (640, 6, 128, 19);
+    recMode.setBounds (482, 6, 104, 19);
+    undoTake.setBounds (402, 6, 74, 19);
+    rec.setBounds (350, 6, 48, 19);
+    lock.setBounds (330, 8, 12, 15);
 }
 
 int SequencerPanel::rowAt (float y) const noexcept
@@ -185,6 +255,23 @@ void SequencerPanel::update()
     if (c != cells || b != bars || num != beatsPerBar) { cells = c; bars = b; beatsPerBar = num; barCells = barQ / kCellQ; all = true; }
     if (proc.getBlocks() != shown) { shown = proc.getBlocks(); all = true; }
     if (act != active) { active = act; all = true; }
+
+    // REC
+    rec.update();
+    const bool armed = proc.isRecArmed();
+    const int st = proc.getRecState();
+    const int pass = proc.getRecPass();
+    undoTake.setEnabled (proc.canUndoTake());
+    if (armed != recArmed || st != recState || pass != recPass) { recArmed = armed; recState = st; recPass = pass; all = true; }
+    bool open = false;
+    for (int r = 0; r < kNumFx; ++r)
+    {
+        const float o = st == 2 ? proc.recOpenCell (r) : -1.0f;
+        if (std::abs (o - openShown[(size_t) r]) > 1.0e-3f) { openShown[(size_t) r] = o; all = true; }
+        open |= o >= 0.0f;
+    }
+    if (open && std::abs (ph - phase) > 1.0e-4f) all = true;   // a held pad's block grows with the play position
+
     if (all) { phase = ph; repaint(); return; }
     if (std::abs (ph - phase) > 1.0e-4f)
     {
@@ -244,8 +331,9 @@ void SequencerPanel::drawBlock (juce::Graphics& g, int row, int first, int len, 
 void SequencerPanel::paint (juce::Graphics& g)
 {
     drawPanel (g, getLocalBounds().toFloat());
-    titleRow (g, "SEQUENCER", "paint blocks to fire an effect, they play every time the pattern comes round", col::acc);
-    smallLabel (g, 620.0f, 11.0f, "GRID", 1, col::label);
+    const bool rolling = recArmed && recState == 2;
+    titleRow (g, "SEQUENCER", "paint blocks, or arm REC and play the pads", recArmed ? col::red : col::acc);
+    smallLabel (g, 632.0f, 11.0f, "GRID", 1, col::label);
 
     const float cw = cellW();
     const float gyEnd = rowY (kNumFx - 1) + rowH;
@@ -317,11 +405,34 @@ void SequencerPanel::paint (juce::Graphics& g)
     for (int r = 0; r < kNumFx; ++r)
         for (auto [f, l] : shown.blocksOf (r)) drawBlock (g, r, f, l, shown.isMuted (r));
 
-    // play position
+    // REC: a held pad's block grows from where it landed to the play position
+    if (rolling && phase >= 0.0f)
+    {
+        const float now = phase * (float) cells;
+        for (int r = 0; r < kNumFx; ++r)
+        {
+            const float o = openShown[(size_t) r];
+            if (o < 0.0f || now <= o) continue;
+            const auto c = fxColour (r);
+            const float x0 = gx0 + o * cellW() + 1.0f, x1 = gx0 + now * cellW();
+            const juce::Rectangle<float> box (x0, rowY (r) + 2.5f, std::max (2.0f, x1 - x0), rowH - 5.0f);
+            g.setColour (c.withAlpha (0.35f));
+            g.fillRoundedRectangle (box, 3.0f);
+            g.setColour (c);
+            g.drawRoundedRectangle (box, 3.0f, 1.4f);
+        }
+    }
+
+    // play position (red while REC records)
+    if (rolling)
+    {
+        g.setColour (col::red);
+        g.fillRect (gx0, gy0 - 2.0f, gx1 - gx0, 1.5f);
+    }
     if (phase >= 0.0f)
     {
         const float x = gx0 + phase * (gx1 - gx0);
-        g.setColour (col::ink);
+        g.setColour (rolling ? col::red : col::ink);
         g.drawLine (x, gy0 - 4.0f, x, gyEnd, 1.2f);
         juce::Path tri;
         tri.addTriangle (x - 4.0f, gy0 - 7.0f, x + 4.0f, gy0 - 7.0f, x, gy0 - 1.0f);
@@ -329,8 +440,22 @@ void SequencerPanel::paint (juce::Graphics& g)
     }
 
     // help lines
-    text (g, gx0, gyEnd + 8.0f, "click or drag to paint, right-click to erase, drag a block's edge to make it longer", col::muted, 8.5f, W::regular);
-    text (g, gx1, gyEnd + 8.0f, "click a colour bar to mute that row", col::muted, 8.5f, W::regular, 1);
+    if (! recArmed)
+    {
+        text (g, gx0, gyEnd + 8.0f, "click or drag to paint, right-click to erase, drag a block's edge to make it longer", col::muted, 8.5f, W::regular);
+        text (g, gx1, gyEnd + 8.0f, "click a colour bar to mute that row", col::muted, 8.5f, W::regular, 1);
+    }
+    else
+    {
+        const bool replace = proc.getPlain ("rec_mode") > 0.5f;
+        const juce::String line = recState == 2
+            ? "Recording pass " + juce::String (std::max (1, recPass)) + ": hold a pad and it paints into its row, snapped to the GRID. "
+                  + (replace ? "REPLACE clears a row the first time you press its pad." : "Every pass adds on.")
+            : (recState == 1 ? juce::String ("REC is on: it starts recording at the top of the next pattern. Hold a pad to paint it in.")
+                             : juce::String ("REC is on: it records from the top of the pattern while your song plays. Hold a pad to paint it in."));
+        text (g, gx0, gyEnd + 8.0f, line, col::red, 8.5f, W::regular);
+        text (g, gx1, gyEnd + 8.0f, "press REC again to stop", col::red.withAlpha (0.75f), 8.5f, W::regular, 1);
+    }
 }
 
 void SequencerPanel::mouseMove (const juce::MouseEvent& e)
@@ -538,11 +663,12 @@ void PadTile::update()
     const bool pad = ((e.padsActive.load() >> fx) & 1) != 0;
     const bool wait = ((e.padsWaiting.load() >> fx) & 1) != 0;
     const bool lat = proc.getPlain ("latch") > 0.5f && proc.getPlain (fxPadId (fx)) > 0.5f;
+    const bool rec = proc.isRecArmed() && proc.getRecState() == 2;
     pulse = wait ? std::fmod (pulse + 0.2f, juce::MathConstants<float>::twoPi) : 0.0f;
     const auto v = valueText();
-    if (on != lit || pad != fromPad || wait != waiting || lat != latched || v != value || wait)
+    if (on != lit || pad != fromPad || wait != waiting || lat != latched || v != value || rec != recording || wait)
     {
-        lit = on; fromPad = pad; waiting = wait; latched = lat; value = v;
+        lit = on; fromPad = pad; waiting = wait; latched = lat; value = v; recording = rec;
         repaint();
     }
 }
@@ -561,8 +687,9 @@ void PadTile::paint (juce::Graphics& g)
     text (g, 11.0f, 8.0f, fxName (fx), col::ink, 11.0f, W::extraBold, -1, 1.0f);
     g.setColour (c);
     g.fillRoundedRectangle (11.0f, 27.0f, 24.0f, 2.0f, 1.0f);
-    const juce::String sub = hot ? "playing" : (waiting ? "waiting for the beat" : (latched ? "latched" : (lit ? "playing a block" : "hold to play")));
-    text (g, 11.0f, 33.0f, sub, hot || lit || latched ? col::label : col::muted, 8.5f, W::regular);
+    const juce::String sub = hot ? (recording ? juce::String (juce::CharPointer_UTF8 ("playing \xe2\x80\xa2 recording")) : juce::String ("playing"))
+                                 : (waiting ? "waiting for the beat" : (latched ? "latched" : (lit ? "playing a block" : "hold to play")));
+    text (g, 11.0f, 33.0f, sub, hot && recording ? col::red.brighter (0.2f) : (hot || lit || latched ? col::label : col::muted), 8.5f, W::regular);
     const juce::Rectangle<float> strip (8.0f, r.getBottom() - 17.0f, r.getWidth() - 14.0f, 13.0f);
     g.setColour (juce::Colours::black.withAlpha (0.28f));
     g.fillRoundedRectangle (strip, 3.0f);
@@ -884,6 +1011,15 @@ void PadsPanel::resized()
 
 void PadsPanel::update()
 {
+    const bool rec = proc.isRecArmed();
+    static const char* gridNames[] = { "1/4", "1/8", "1/16", "1/32" };
+    const juce::String gn = gridNames[juce::jlimit (0, 3, (int) std::lround (proc.getPlain ("seq_grid")))];
+    if (rec != recShown || gn != gridShown)
+    {
+        recShown = rec; gridShown = gn;
+        quant.setVisible (! rec);
+        repaint (tileArea (11));
+    }
     if (card == nullptr) cardFx = -1;
     for (auto* p : pads)
     {
@@ -901,7 +1037,17 @@ void PadsPanel::paint (juce::Graphics& g)
     g.fillRoundedRectangle (t, 7.0f);
     g.setColour (col::edge);
     g.drawRoundedRectangle (t, 7.0f, 1.0f);
-    smallLabel (g, t.getX() + 10.0f, t.getY() + 41.0f, "LANDS ON", -1, col::muted);
+    smallLabel (g, t.getX() + 10.0f, t.getY() + 41.0f, "LANDS ON", -1, recShown ? col::red : col::muted);
+    if (recShown)
+    {
+        // while REC is on the pads land on the SEQUENCER's GRID, so what you hear is what gets painted
+        const juce::Rectangle<float> box ((float) t.getX() + 71.0f, (float) t.getY() + 35.0f, t.getWidth() - 81.0f, 20.0f);
+        g.setColour (col::red.withAlpha (0.14f));
+        g.fillRoundedRectangle (box, 4.0f);
+        g.setColour (col::red.withAlpha (0.7f));
+        g.drawRoundedRectangle (box, 4.0f, 1.0f);
+        text (g, box.getCentreX(), box.getY() + 4.5f, "GRID " + gridShown, col::ink, 9.0f, W::bold, 0, 0.5f);
+    }
 }
 
 // ============================================================================ SoundPanel

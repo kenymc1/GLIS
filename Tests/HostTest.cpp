@@ -74,9 +74,10 @@ static juce::AudioProcessorParameter* find (juce::AudioPluginInstance& inst, con
 struct Head final : juce::AudioPlayHead
 {
     double ppq = 0.0, bpm = 128.0;
+    bool playing = true;
     juce::Optional<PositionInfo> getPosition() const override
     {
-        PositionInfo i; i.setIsPlaying (true); i.setBpm (bpm); i.setPpqPosition (ppq);
+        PositionInfo i; i.setIsPlaying (playing); i.setBpm (bpm); i.setPpqPosition (ppq);
         i.setTimeSignature (TimeSignature { 4, 4 }); return i;
     }
 };
@@ -173,6 +174,35 @@ static std::unique_ptr<juce::XmlElement> savedXml (juce::AudioPluginInstance& in
     return std::move (unwrap (s).plugin);
 }
 
+/** REC: plays from one beat to another with the host's play head, letting GLIS's timer turn pad pushes into blocks.
+    each(ppq) runs before every block. */
+static void recPlay (juce::AudioPluginInstance& inst, double sr, Head& head, double fromQ, double toQ, std::function<void (double)> each = {})
+{
+    juce::AudioBuffer<float> buf (bufferChannels (inst), 512);
+    juce::MidiBuffer midi;
+    head.ppq = fromQ;
+    for (int k = 0; head.ppq < toQ; ++k)
+    {
+        midi.clear();
+        if (each) each (head.ppq);
+        fillInput (buf, mainChannels (inst), sr, (long long) k * 512, true);
+        inst.processBlock (buf, midi);
+        if (head.playing) head.ppq += 512 / sr * (head.bpm / 60.0);
+        else if (k > 400) break;
+        if (k % 8 == 7) pump (2);
+    }
+    pump (120);
+}
+
+/** The blocks GLIS has now. */
+static glis::Blocks blocksNow (juce::AudioPluginInstance& inst)
+{
+    auto x = savedXml (inst);
+    return glis::Blocks::fromString (x != nullptr ? x->getStringAttribute ("blocks").toStdString() : std::string());
+}
+
+static juce::String blocksText (const glis::Blocks& b) { return juce::String (b.toString()); }
+
 int main (int argc, char** argv)
 {
     if (argc < 2) { std::printf ("usage: GlisHostTest GLIS.vst3\n"); return 2; }
@@ -188,7 +218,7 @@ int main (int argc, char** argv)
     std::printf ("  plugin: %s %s by %s, category %s\n", types[0]->name.toRawUTF8(), types[0]->version.toRawUTF8(), types[0]->manufacturerName.toRawUTF8(), types[0]->category.toRawUTF8());
     CHECK (! types[0]->isInstrument, "shows up as an audio effect, not an instrument");
     CHECK (types[0]->manufacturerName == "McEastlandAudio", "made by McEastlandAudio");
-    CHECK (types[0]->version == "0.6.0", "version 0.6.0 (%s)", types[0]->version.toRawUTF8());
+    CHECK (types[0]->version == "0.7.0", "version 0.7.0 (%s)", types[0]->version.toRawUTF8());
 
     for (double sr : { 44100.0, 48000.0, 96000.0 })
     {
@@ -221,7 +251,7 @@ int main (int argc, char** argv)
             CHECK (grid != nullptr && catchUp != nullptr && grid->getCurrentValueAsText() == "1/16" && catchUp->getValue() > 0.5f,
                    "a fresh GLIS paints on 1/16 with CATCH UP on");
             auto x = savedXml (*inst);
-            CHECK (x != nullptr && x->getStringAttribute ("blocks").isEmpty() && x->getStringAttribute ("pluginVersion") == "0.6.0", "a fresh GLIS has nothing painted");
+            CHECK (x != nullptr && x->getStringAttribute ("blocks").isEmpty() && x->getStringAttribute ("pluginVersion") == "0.7.0", "a fresh GLIS has nothing painted");
         }
 
         inst->prepareToPlay (sr, 512);
@@ -250,7 +280,11 @@ int main (int argc, char** argv)
                     auto* p = params[(int) (rng() % (unsigned) params.size())];
                     const auto nm = p->getName (64);
                     if (p->isAutomatable() && ! nm.containsIgnoreCase ("put") && nm != "Bypass")
-                        p->setValue (std::uniform_real_distribution<float> (0, 1) (rng));
+                    {
+                        float v = std::uniform_real_distribution<float> (0, 1) (rng);
+                        if (p->isBoolean() || p->getNumSteps() == 2) v = v < 0.5f ? 0.0f : 1.0f;   // a switch gets on or off, as a DAW sends it
+                        p->setValue (v);
+                    }
                 }
                 if (k % 50 == 10) midi.addEvent (juce::MidiMessage::controllerEvent (1, 21, (int) (rng() % 128)), 0);
             });
@@ -319,6 +353,134 @@ int main (int argc, char** argv)
                 CHECK (rmsDiff (plain, held, 100 * 512) > 0.02f, "holding the REVERSE pad changes the sound (rms diff %.3f)", rmsDiff (plain, held, 100 * 512));
                 CHECK (rmsDiff (plain, held, 0, 100 * 512) < 1.0e-5f && rmsDiff (plain, held, 240 * 512) < 3.0e-3f, "and only while it's held (after %.5f)", rmsDiff (plain, held, 240 * 512));
                 CHECK (rmsDiff (plain, note, 0) < 1.0e-5f, "a MIDI note no longer plays a pad (rms diff %g)", rmsDiff (plain, note, 0));
+                inst->releaseResources();
+            }
+
+            // REC: pad pushes become blocks
+            {
+                inst->prepareToPlay (sr, 512);
+                Head head; inst->setPlayHead (&head);
+                auto* rec = find (*inst, "Rec");
+                auto* undoTake = find (*inst, "Undo Take");
+                auto* repeat = find (*inst, "Repeat Pad");
+                auto* glitch = find (*inst, "Glitch Pad");
+                CHECK (rec != nullptr && undoTake != nullptr && find (*inst, "Rec Mode") != nullptr && ! rec->isAutomatable(),
+                       "REC, UNDO TAKE and REC MODE are there (and not automation lanes)");
+                if (rec != nullptr && undoTake != nullptr && repeat != nullptr && glitch != nullptr)
+                {
+                    // ADD, from the middle of a 2-bar pattern: it waits for the top, then records two pushes
+                    applyState (*inst, {});
+                    const auto plainTrack = capture (*inst, sr, 5.0);
+                    inst->prepareToPlay (sr, 512); inst->setPlayHead (&head);
+                    rec->setValue (1.0f);
+                    bool savedOff = false;
+                    recPlay (*inst, sr, head, 2.0, 17.0, [&] (double q)
+                    {
+                        repeat->setValue ((q >= 3.0 && q < 4.0) || (q >= 9.0 && q < 10.0) ? 1.0f : 0.0f);
+                        glitch->setValue (q >= 12.0 && q < 12.5 ? 1.0f : 0.0f);
+                        if (std::abs (q - 12.2) < 0.02)
+                            if (auto x = savedXml (*inst))
+                                for (auto* e : x->getChildIterator())
+                                    if (e->getStringAttribute ("id") == "act_rec") savedOff = e->getDoubleAttribute ("value") < 0.5;
+                    });
+                    rec->setValue (0.0f);
+                    recPlay (*inst, sr, head, 17.0, 18.0);
+                    auto b = blocksNow (*inst);
+                    const auto rp = b.blocksOf (glis::fxRepeat), gl = b.blocksOf (glis::fxGlitch);
+                    CHECK (rp.size() == 1 && rp[0].first >= 8 && rp[0].first <= 10 && rp[0].second >= 6 && rp[0].second <= 10,
+                           "holding REPEAT on beat 2 for a beat paints a REPEAT block there, snapped to 1/16 (%s)", blocksText (b).toRawUTF8());
+                    CHECK (gl.size() == 1 && gl[0].first >= 32 && gl[0].first <= 34 && gl[0].second >= 2 && gl[0].second <= 6,
+                           "a short GLITCH push on bar 1 beat 5 paints a short block");
+                    CHECK (! b.isOn (glis::fxRepeat, 26), "the push before the pattern came round wasn't recorded (REC waits for the top)");
+                    CHECK (savedOff, "a set saved while REC is on opens with REC off");
+
+                    // plays back where it was pushed
+                    const auto played = capture (*inst, sr, 5.0);
+                    applyState (*inst, {}, b.toString());
+                    // (up to the GLITCH block, whose dice roll fresh each time unless its LOCK is on)
+                    const auto painted = capture (*inst, sr, 5.0);
+                    const float pd = rmsDiff (played, painted, 0, (size_t) (4.0 * beatS)), moved = rmsDiff (played, plainTrack, (size_t) (1.25 * beatS) + 600, (size_t) (2.0 * beatS));
+                    CHECK (pd < 1.0e-4f && moved > 0.02f, "recorded blocks play like painted ones, REPEAT on beat 2 (rms diff %g, %.3f from the dry track)", pd, moved);
+
+                    // UNDO TAKE takes the pass back out
+                    inst->prepareToPlay (sr, 512); inst->setPlayHead (&head);
+                    applyState (*inst, {}, b.toString());
+                    rec->setValue (1.0f);
+                    recPlay (*inst, sr, head, 7.9, 17.0, [&] (double q) { glitch->setValue (q >= 14.0 && q < 15.0 ? 1.0f : 0.0f); });
+                    rec->setValue (0.0f);
+                    recPlay (*inst, sr, head, 17.0, 17.5);
+                    const auto two = blocksNow (*inst);
+                    undoTake->setValue (1.0f);
+                    play (*inst, sr, 512, 0.05, true);   // the press reaches GLIS with the next block
+                    pump (150);
+                    const auto back = blocksNow (*inst);
+                    CHECK (two.blocksOf (glis::fxGlitch).size() == 2 && back == b && undoTake->getValue() < 0.5f,
+                           "UNDO TAKE takes back only the last pass (%s, then %s)", blocksText (two).toRawUTF8(), blocksText (back).toRawUTF8());
+
+                    // REPLACE clears a row the first time its pad is pressed, and leaves the other rows alone
+                    applyState (*inst, { { "rec_mode", 1.0f } }, "6:0:4 5:16:8");
+                    rec->setValue (1.0f);
+                    recPlay (*inst, sr, head, 7.9, 17.0, [&] (double q) { repeat->setValue (q >= 10.0 && q < 11.0 ? 1.0f : 0.0f); });
+                    rec->setValue (0.0f);
+                    recPlay (*inst, sr, head, 17.0, 17.5);
+                    b = blocksNow (*inst);
+                    const auto rr = b.blocksOf (glis::fxRepeat);
+                    CHECK (rr.size() == 1 && rr[0].first >= 16 && rr[0].first <= 18 && b.blocksOf (glis::fxFreeze).size() == 1 && b.blocksOf (glis::fxFreeze)[0] == std::make_pair (16, 8),
+                           "REPLACE: the old REPEAT block is gone, the new one is in, FREEZE is untouched (%s)", blocksText (b).toRawUTF8());
+
+                    // ADD joins a push to the block it lands in
+                    applyState (*inst, {}, "6:0:8");
+                    rec->setValue (1.0f);
+                    recPlay (*inst, sr, head, 7.9, 17.0, [&] (double q) { repeat->setValue (q >= 8.5 && q < 9.5 ? 1.0f : 0.0f); });
+                    rec->setValue (0.0f);
+                    recPlay (*inst, sr, head, 17.0, 17.5);
+                    b = blocksNow (*inst);
+                    const auto ra = b.blocksOf (glis::fxRepeat);
+                    CHECK (ra.size() == 1 && ra[0].first == 0 && ra[0].second >= 11 && ra[0].second <= 14,
+                           "ADD: a push that starts inside a block makes it longer (%s)", blocksText (b).toRawUTF8());
+
+                    // the song stopped: nothing is recorded
+                    applyState (*inst, {});
+                    rec->setValue (1.0f);
+                    head.playing = false;
+                    recPlay (*inst, sr, head, 0.0, 1.0, [&] (double) { repeat->setValue (1.0f); });
+                    repeat->setValue (0.0f);
+                    recPlay (*inst, sr, head, 0.0, 1.0);
+                    head.playing = true;
+                    rec->setValue (0.0f);
+                    CHECK (blocksNow (*inst).empty(), "with the song stopped, REC records nothing");
+
+                    // a keyboard button tied to REC: each press switches it (a button sends 127 then 0)
+                    {
+                        juce::MemoryBlock s0; inst->getStateInformation (s0);
+                        auto ws = unwrap (s0);
+                        if (ws.plugin != nullptr)
+                        {
+                            auto* m = ws.plugin->createNewChildElement ("MIDIMAP");
+                            auto* c1 = m->createNewChildElement ("CC"); c1->setAttribute ("cc", 102); c1->setAttribute ("param", "act_rec");
+                            auto s1 = rewrap (ws);
+                            inst->setStateInformation (s1.getData(), (int) s1.getSize());
+                            pump (20);
+                        }
+                        auto press = [&]
+                        {
+                            for (int v : { 127, 0 })
+                            {
+                                juce::AudioBuffer<float> buf (bufferChannels (*inst), 512);
+                                juce::MidiBuffer midi;
+                                midi.addEvent (juce::MidiMessage::controllerEvent (1, 102, v), 0);
+                                inst->processBlock (buf, midi);
+                                pump (60);
+                            }
+                        };
+                        press();
+                        const bool on = rec->getValue() > 0.5f;
+                        press();
+                        CHECK (on && rec->getValue() < 0.5f, "a button on your keyboard tied to REC switches it on, then off");
+                    }
+                }
+                applyState (*inst, {});
+                inst->setPlayHead (nullptr);
                 inst->releaseResources();
             }
 
@@ -500,7 +662,11 @@ int main (int argc, char** argv)
                     {
                         const auto nm = p->getName (64);
                         if (nm.containsIgnoreCase ("put") || nm == "Bypass" || nm.startsWith ("MIDI CC")) continue;
-                        p->setValue (std::uniform_real_distribution<float> (0, 1) (rng));
+                    {
+                        float v = std::uniform_real_distribution<float> (0, 1) (rng);
+                        if (p->isBoolean() || p->getNumSteps() == 2) v = v < 0.5f ? 0.0f : 1.0f;   // a switch gets on or off, as a DAW sends it
+                        p->setValue (v);
+                    }
                     }
                     auto z = openInNew();
                     const auto bz = glis::Blocks::fromString (z != nullptr ? z->getStringAttribute ("blocks").toStdString() : "");

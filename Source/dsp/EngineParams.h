@@ -31,6 +31,8 @@ struct EngineParams
     bool latch = false;
     std::array<bool, kNumFx> padPressed {};  // pads held on the screen or by automation
     const Blocks* blocks = nullptr;          // the painted blocks (owned by the processor's audio-side copy)
+    bool recArmed = false;                   // REC: pads record into the SEQUENCER, and land on its GRID
+    double gridQ = 0.25;                     // the SEQUENCER's GRID, in quarter notes
 
     // ---- each effect's settings
     int stopLen = 2; float stopCurve = 0.7f, stopPitch = 1.0f; int stopStart = 3; float stopWobble = 0.15f;

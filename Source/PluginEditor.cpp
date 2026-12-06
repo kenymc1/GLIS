@@ -84,8 +84,8 @@ AboutInfo GlisAudioProcessorEditor::makeAboutInfo()
         { "Paint it.", "Click or drag on a SEQUENCER row to paint a block. Its effect plays every time the pattern comes round. Right-click erases, a block's edge makes it longer." },
         { "Hold it.", "Hold a pad to play its effect live. It lands on the beat and your DAW records it as automation. The dots open its settings, and they shape its blocks too." },
         { "Eight knobs, ready to go.", "The SOUND knobs are what most keyboards' first eight knobs land on: " + eight.joinIntoString (", ") + ", in that order (Ableton Live's Configure, or your keyboard's plugin mode)." },
-        { "MIDI learn anything.", "Press MIDI at the top, click a control or a pad, then turn a knob or press a button." },
-        { "Forget a knob.", "Right-click a control and pick Forget, or Clear all MIDI learn." }
+        { "Record your pushes.", "Arm REC above the SEQUENCER and play your song: what you hold on the pads paints into its row, snapped to the GRID. UNDO TAKE takes back the last pass." },
+        { "MIDI learn anything.", "Press MIDI at the top, click a control or a pad, then turn a knob or press a button. Right-click a control to Forget it. REC and UNDO TAKE take buttons too." }
     };
     return i;
 }
@@ -188,7 +188,8 @@ void GlisAudioProcessorEditor::timerCallback()
     auto i = hoverText();
     if (i.isEmpty())
         i = proc.isLearning() ? "MIDI LEARN is on: click a control, then turn a knob on your keyboard. Press MIDI again when you're done."
-            : juce::String ("Paint blocks, or hold a pad to play it live. A pad's dots open its settings. Numbers 1 to 8 are your keyboard's knobs.");
+            : (proc.isRecArmed() ? juce::String ("REC is on: hold the pads while your song plays and they paint into the SEQUENCER. Press REC again to stop.")
+                                 : juce::String ("Paint blocks, or hold a pad to play it live. Arm REC to record the pads into the SEQUENCER. Numbers 1 to 8 are your keyboard's knobs."));
     if (t1 != tempoText || sync != tempoSync || sig != sigText) { tempoText = t1; tempoSync = sync; sigText = sig; board.repaint (676, 18, 130, 44); }
     if (i != info) { info = i; board.repaint (16, 876, 768, 24); }
 
